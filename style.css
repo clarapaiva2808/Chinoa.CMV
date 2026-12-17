@@ -1,0 +1,263 @@
+:root {
+  --bg: #F4F2EC;
+  --surface: #EBE6DC;
+  --ink: #2A2326;
+  --muted: #6E6358;
+  --wine: #5A1F2B;
+  --on: #F4F2EC;
+  --line: #D6CEC0;
+  --ok: #2F6B4A;
+  --serif: "Cormorant Garamond", Georgia, serif;
+  --sans: "Jost", "Helvetica Neue", Arial, sans-serif;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #232427;
+    --surface: #2C2D31;
+    --ink: #EFEBE3;
+    --muted: #B3A99C;
+    --wine: #B0566A;
+    --on: #fff;
+    --line: #3B3C41;
+    --ok: #7CC49A;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #232427;
+  --surface: #2C2D31;
+  --ink: #EFEBE3;
+  --muted: #B3A99C;
+  --wine: #B0566A;
+  --on: #fff;
+  --line: #3B3C41;
+  --ok: #7CC49A;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-padding-top: env(safe-area-inset-top, 0px);
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 300 1rem/1.5 var(--sans);
+}
+
+:focus-visible {
+  outline: 2px solid var(--wine);
+  outline-offset: 2px;
+}
+
+.w {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 0 clamp(1rem, 4vw, 2rem);
+}
+
+header {
+  border-bottom: 1px solid var(--line);
+  padding: 1.2rem 0;
+}
+
+header .w {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.b b {
+  font: 500 1.7rem var(--serif);
+  letter-spacing: 0.04em;
+  color: var(--wine);
+  display: block;
+  line-height: 1;
+}
+
+.b small {
+  font-size: 0.6rem;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sel {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+h2 {
+  font: 500 1.9rem/1.1 var(--serif);
+  color: var(--wine);
+  margin: 1.6rem 0 0.8rem;
+}
+
+h3 {
+  font: 500 1.3rem var(--serif);
+  color: var(--wine);
+  margin: 1.4rem 0 0.5rem;
+}
+
+input,
+select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 0.5rem 0.6rem;
+  min-width: 0;
+}
+
+input[type="number"],
+td input {
+  width: 100%;
+}
+
+button {
+  font: 400 0.95rem var(--sans);
+  background: var(--wine);
+  color: var(--on);
+  border: 0;
+  border-radius: 2px;
+  padding: 0.55rem 1rem;
+  cursor: pointer;
+}
+
+button.l {
+  background: none;
+  color: var(--muted);
+  padding: 0.2rem 0.5rem;
+  text-decoration: underline;
+}
+
+nav.t {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--line);
+  margin-top: 1rem;
+  overflow-x: auto;
+}
+
+nav.t button {
+  background: none;
+  color: var(--muted);
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0.7rem 1rem;
+  white-space: nowrap;
+}
+
+nav.t button[aria-current="true"] {
+  color: var(--wine);
+  border-color: var(--wine);
+  font-weight: 500;
+}
+
+form.g {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.6rem;
+  align-items: end;
+  background: var(--surface);
+  padding: 1rem;
+  margin: 0.8rem 0;
+}
+
+form.g label {
+  display: grid;
+  gap: 0.2rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.sc {
+  overflow-x: auto;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 520px;
+}
+
+th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 0.85rem;
+  color: var(--muted);
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+td {
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+td:has(input) {
+  min-width: 96px;
+}
+
+.r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.res {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 520px;
+}
+
+.res div {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem 0;
+}
+
+.big {
+  background: var(--wine);
+  color: var(--on);
+  padding: 1.4rem;
+  margin-top: 1rem;
+  max-width: 520px;
+}
+
+.big p {
+  margin: 0;
+}
+
+.big .n {
+  font: 500 2.6rem/1.1 var(--serif);
+}
+
+.mut {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.warn {
+  background: var(--surface);
+  border-left: 3px solid var(--wine);
+  padding: 0.8rem 1rem;
+  margin: 1rem 0;
+}

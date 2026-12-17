@@ -1,0 +1,1085 @@
+/* ---------------------------------------------------------------
+   Armazenamento local (fallback)
+   Dentro do Claude a página usa claude.use("db"). Aberta no
+   navegador/VS Code, esse objeto não existe; então os dados ficam
+   no localStorage deste navegador (chave "chinoa-cmv-db").
+   --------------------------------------------------------------- */
+(function () {
+  if (window.claude && typeof window.claude.use === "function") return;
+
+  const KEY = "chinoa-cmv-db";
+  let store = {};
+
+  try {
+    store = JSON.parse(localStorage.getItem(KEY)) || {};
+  } catch (e) {
+    store = {};
+  }
+
+  const listeners = new Set();
+
+  const persist = () => {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(store));
+    } catch (e) {
+      alert("Não foi possível salvar no navegador: " + e.message);
+    }
+  };
+
+  const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const clone = (v) =>
+    v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+
+  const merge = (a, b) => {
+    const o = isObj(a) ? { ...a } : {};
+
+    for (const k in b) {
+      o[k] =
+        isObj(b[k]) && isObj(o[k])
+          ? merge(o[k], b[k])
+          : clone(b[k]);
+    }
+
+    return o;
+  };
+
+  const norm = (p) => String(p).replace(/^\/+|\/+$|/g, "");
+  const newId = () =>
+    Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+
+  const snapDoc = (path) => ({
+    id: path.split("/").pop(),
+    exists: path in store,
+    data: () => clone(store[path])
+  });
+
+  const snapCol = (col) => {
+    const pre = col + "/";
+    const docs = Object.keys(store)
+      .filter(
+        (k) =>
+          k.startsWith(pre) &&
+          !k.slice(pre.length).includes("/")
+      )
+      .map(snapDoc);
+
+    return {
+      docs,
+      empty: !docs.length,
+      size: docs.length,
+      forEach: (f) => docs.forEach(f)
+    };
+  };
+
+  const changed = () => {
+    persist();
+    setTimeout(() => {
+      listeners.forEach((l) => {
+        try {
+          l();
+        } catch (e) {
+          console.error(e);
+        }
+      });
+    }, 0);
+  };
+
+  const listen = (fn, cb) => {
+    const l = () => cb(fn());
+    listeners.add(l);
+    setTimeout(l, 0);
+    return () => listeners.delete(l);
+  };
+
+  function doc(path) {
+    path = norm(path);
+
+    return {
+      id: path.split("/").pop(),
+      path,
+
+      async get() {
+        return snapDoc(path);
+      },
+
+      async set(data, opt) {
+        store[path] =
+          opt && opt.merge ? merge(store[path], data) : clone(data);
+        changed();
+      },
+
+      async update(data) {
+        if (!(path in store)) {
+          throw new Error("Documento não encontrado: " + path);
+        }
+
+        store[path] = merge(store[path], data);
+        changed();
+      },
+
+      async delete() {
+        delete store[path];
+        changed();
+      },
+
+      onSnapshot(cb) {
+        return listen(() => snapDoc(path), cb);
+      },
+
+      collection(sub) {
+        return collection(path + "/" + sub);
+      }
+    };
+  }
+
+  function collection(path) {
+    path = norm(path);
+
+    return {
+      path,
+
+      doc(id) {
+        return doc(path + "/" + (id || newId()));
+      },
+
+      async add(data) {
+        const id = newId();
+        store[path + "/" + id] = clone(data);
+        changed();
+        return doc(path + "/" + id);
+      },
+
+      async get() {
+        return snapCol(path);
+      },
+
+      onSnapshot(cb) {
+        return listen(() => snapCol(path), cb);
+      }
+    };
+  }
+
+  const db = { doc, collection };
+
+  const downloads = {
+    async save({ filename, data, mimeType }) {
+      const blob =
+        data instanceof Blob
+          ? data
+          : new Blob([data], { type: mimeType || "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+
+      // Sem acentos: alguns navegadores ignoram nomes acentuados em páginas abertas como arquivo
+      a.download = String(filename || "arquivo")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+      document.body.appendChild(a);
+      a.click();
+
+      setTimeout(() => {
+        URL.revokeObjectURL(a.href);
+        a.remove();
+      }, 1000);
+    }
+  };
+
+  window.claude = {
+    async use(name) {
+      if (name === "db") return db;
+      if (name === "downloads") return downloads;
+      throw new Error("Recurso indisponível fora do Claude: " + name);
+    }
+  };
+})();
+
+const $ = (s) => document.querySelector(s);
+
+const esc = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[c]
+  );
+
+// CORREÇÃO 2: números digitados no formato brasileiro.
+// "1.600" (sem vírgula, grupos de 3 dígitos) agora é lido como mil e seiscentos, não 1,6.
+// SUPOSIÇÃO: ninguém digita "1.500" querendo dizer um e meio; para decimal use vírgula ("1,5").
+const num = (v) => {
+  v = String(v ?? "").replace(/[R$\s]/g, "");
+
+  if (v.includes(",")) {
+    v = v.replace(/\./g, "").replace(",", ".");
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(v)) {
+    v = v.replace(/\./g, "");
+  }
+
+  const n = parseFloat(v);
+  return isNaN(n) ? 0 : n;
+};
+
+// Números do XML da NF-e usam sempre ponto decimal ("1.000" = 1), então não passam por num().
+const xnum = (v) => {
+  const n = parseFloat(String(v ?? "").trim());
+  return isNaN(n) ? 0 : n;
+};
+
+const brl = (n) =>
+  (n || 0).toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL"
+  });
+
+const qf = (n) =>
+  (n || 0).toLocaleString("pt-BR", { maximumFractionDigits: 3 });
+
+// Valor exibido dentro de campos editáveis: sem separador de milhar, para não haver ambiguidade ao reeditar.
+const qi = (n) =>
+  (n || 0).toLocaleString("pt-BR", {
+    maximumFractionDigits: 3,
+    useGrouping: false
+  });
+
+const mi = (n) => (n || 0).toFixed(2).replace(".", ",");
+const dt = (s) => (s ? s.split("-").reverse().join("/") : "");
+
+const uid = () =>
+  Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+let dl = null;
+let db = null;
+let ests = [];
+let prods = [];
+let pers = [];
+let maps = {};
+let imp = null;
+let eid = "";
+let pid = "";
+let tab = "prod";
+let unsubs = [];
+let ready = false;
+
+const per = () => pers.find((p) => p.id === pid);
+
+// CORREÇÃO 3: compras ficam num objeto {id: compra} (campo "lanc") em vez de um array.
+// O update() do banco mescla objetos chave a chave, então duas pessoas lançando ao mesmo tempo
+// não apagam o lançamento uma da outra. Excluir marca a compra como null.
+// Compras antigas no array "compras" continuam sendo lidas.
+const compras = (p) => {
+  const a = (p.compras || []).map((x, i) => ({ ...x, _leg: i, ts: x.ts || 0 }));
+  const b = Object.entries(p.lanc || {})
+    .filter(([, x]) => x && !x.del)
+    .map(([k, x]) => ({ ...x, _id: k }));
+  return [...a, ...b].sort((x, y) => (x.d || "").localeCompare(y.d || "") || (x.ts || 0) - (y.ts || 0));
+};
+
+// CORREÇÃO 1: custo congelado por período.
+// - Estoque inicial: custo guardado no período (custoIni), gravado na criação do período.
+// - Estoque final: custo da última compra do produto DENTRO do período; sem compra, o custo inicial.
+// Assim, compras de períodos posteriores não mudam o CMV de períodos já fechados.
+// SUPOSIÇÃO: mantém o critério original de "último custo de compra" (não custo médio).
+const custoIni = (p, id) => {
+  const c = (p.custoIni || {})[id];
+  if (c != null) return c;
+  const x = prods.find((y) => y.id === id);
+  return x ? x.preco || 0 : 0;
+};
+const custoFim = (p, id) => {
+  let u = null;
+  compras(p).forEach((x) => {
+    if (x.pr === id && x.qe > 0) u = x.v / x.qe;
+  });
+  return u != null ? u : custoIni(p, id);
+};
+const stockIni = (p) => prods.reduce((t, x) => t + ((p.inicial || {})[x.id] || 0) * custoIni(p, x.id), 0);
+const stockFim = (p) => prods.reduce((t, x) => t + ((p.final || {})[x.id] || 0) * custoFim(p, x.id), 0);
+const semCongelar = (p) => prods.some((x) => (p.custoIni || {})[x.id] == null && ((p.inicial || {})[x.id] || 0) > 0);
+// Custos para um período novo: custo final do período anterior (se houver), senão o valor unitário atual.
+// EXCLUSÕES 1: produto que já tem contagem ou compra é arquivado (campo arq) em vez de apagado.
+// Sai das listas e da importação de NF-e, mas continua em prods, então segue no CMV dos períodos em que aparece.
+const ativos = () => prods.filter((p) => !p.arq);
+const emUso = (id) => pers.some((q) => (q.inicial || {})[id] || (q.final || {})[id] || compras(q).some((c) => c.pr === id));
+// EXCLUSÕES 2: ao excluir compras (ou um período), o valor unitário volta para o da compra datada mais recente
+// que sobrou em qualquer período, ou para o valor anterior à compra (pa). Só acontece se o valor atual ainda
+// for o que uma das compras excluídas definiu, para não desfazer edição manual.
+// snap é a lista de períodos de antes da gravação; fora(q,x) diz se a compra x do período q foi excluída.
+async function reverterPrecos(rem, fora, snap) {
+  const b = "est/" + eid,
+    porPr = {};
+  rem.forEach((x) => (porPr[x.pr] = porPr[x.pr] || []).push(x));
+  for (const id in porPr) {
+    const pr = prods.find((y) => y.id === id);
+    if (!pr) continue;
+    if (!porPr[id].some((x) => x.qe > 0 && Math.abs((pr.preco || 0) - (x.pu ?? x.v / x.qe)) < 0.005)) continue;
+    let u = null;
+    snap.forEach((q) =>
+      compras(q).forEach((c) => {
+        if (c.pr === id && c.qe > 0 && !fora(q, c)) {
+          const k = (c.d || q.inicio || "") + "|" + String(c.ts || 0).padStart(15, "0");
+          if (!u || k >= u.k) u = { k, v: c.pu ?? c.v / c.qe, d: c.d || "" };
+        }
+      })
+    );
+    const pa = porPr[id].map((x) => x.pa).find((v) => v != null);
+    if (u) await db.doc(b + "/produtos/" + id).update({ preco: u.v, precoData: u.d });
+    else if (pa != null) await db.doc(b + "/produtos/" + id).update({ preco: pa, precoData: "" });
+  }
+}
+// PERÍODO SEGUINTE: período imediatamente anterior (pela data de início) e comparação de contagens.
+const prevPer = (ini, skip) => pers.filter((x) => x.id !== skip && (x.inicio || "") < (ini || "")).sort((a, c) => (c.inicio || "").localeCompare(a.inicio || ""))[0];
+const sameQ = (a, b) => {
+  a = a || {};
+  b = b || {};
+  return prods.every((x) => (a[x.id] || 0) === (b[x.id] || 0));
+};
+const calc = (p) => {
+  const ini = stockIni(p),
+    fim = stockFim(p),
+    co = compras(p).reduce((t, x) => t + (x.v || 0), 0),
+    cmv = ini + co - fim,
+    fat = p.faturamento || 0;
+  return { ini, fim, co, cmv, fat, pc: fat ? (cmv / fat) * 100 : null };
+};
+function custosNovoPeriodo(ini) {
+  const ant = pers.filter((p) => (p.inicio || "") < ini).sort((a, c) => (c.inicio || "").localeCompare(a.inicio || ""))[0],
+    m = {};
+  prods.forEach((x) => (m[x.id] = ant ? custoFim(ant, x.id) : x.preco || 0));
+  return m;
+}
+
+function sub() {
+  unsubs.forEach((f) => f());
+  unsubs = [];
+  prods = [];
+  pers = [];
+  pid = "";
+  maps = {};
+  imp = null;
+  if (!eid) {
+    render();
+    return;
+  }
+  unsubs.push(
+    db.collection("est/" + eid + "/mapas").onSnapshot((s) => {
+      maps = {};
+      s.docs.forEach((d) => (maps[d.id] = d.data()));
+    })
+  );
+  const b = "est/" + eid;
+  unsubs.push(
+    db.collection(b + "/produtos").onSnapshot((s) => {
+      prods = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, c) => (a.nome || "").localeCompare(c.nome || "", "pt-BR"));
+      render(true);
+    })
+  );
+  unsubs.push(
+    db.collection(b + "/periodos").onSnapshot((s) => {
+      pers = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, c) => (c.inicio || "").localeCompare(a.inicio || ""));
+      if (!per()) pid = pers[0] ? pers[0].id : "";
+      render(true);
+    })
+  );
+}
+
+// FOCO: redesenha a tela sem tirar o foco de quem está digitando.
+// Guarda o campo focado (com o cursor), o que foi digitado e ainda não salvo e os formulários
+// em preenchimento, e devolve tudo depois de redesenhar. Os snapshots do banco usam render(true).
+const fkey = (el) => {
+  if (el.type === "file") return null;
+  if (el.dataset.c) return "c|" + el.dataset.c + "|" + (el.dataset.k || "") + "|" + (el.dataset.id || "");
+  if (el.dataset.i2 !== undefined) return "i|" + el.dataset.i2 + "|" + el.dataset.k2;
+  const f = el.closest("form[data-f]");
+  if (f && el.name) return "f|" + f.dataset.f + "|" + el.name;
+  return el.id ? "#" + el.id : null;
+};
+const FLD = "#top select,#app input,#app select";
+function render(keep) {
+  if (!keep) {
+    draw();
+    return;
+  }
+  const a = document.activeElement,
+    ak = a && a.matches && a.matches(FLD) ? fkey(a) : null,
+    vals = {},
+    y = window.scrollY;
+  let s0 = null,
+    s1 = null;
+  try {
+    s0 = a.selectionStart;
+    s1 = a.selectionEnd;
+  } catch (e) {}
+  document.querySelectorAll(FLD).forEach((el) => {
+    const k = fkey(el);
+    if (!k) return;
+    if (k[0] === "f" || (el === a && el.tagName === "INPUT" && el.value !== el.defaultValue)) vals[k] = el.value;
+  });
+  draw();
+  document.querySelectorAll(FLD).forEach((el) => {
+    const k = fkey(el);
+    if (!k) return;
+    if (k in vals) el.value = vals[k];
+    if (k === ak) {
+      el.focus({ preventScroll: true });
+      try {
+        if (s0 != null) el.setSelectionRange(s0, s1);
+      } catch (e) {}
+      // o texto devolvido não conta como digitação para o navegador: garante que seja salvo ao sair do campo
+      if (el.dataset.c && k in vals)
+        el.addEventListener(
+          "blur",
+          () => {
+            if (el.isConnected && el.value !== el.defaultValue) el.dispatchEvent(new Event("change", { bubbles: true }));
+          },
+          { once: true }
+        );
+    }
+  });
+  window.scrollTo(0, y);
+}
+function draw() {
+  const top = $("#top");
+  if (!db) {
+    top.innerHTML = "";
+    $("#app").innerHTML =
+      "<div class=" +
+      "warn" +
+      ">" +
+      (ready
+        ? "Não foi possível conectar ao armazenamento. Abra esta página pelo link do Claude, com a sua conta, para salvar os dados."
+        : "Carregando…") +
+      "</div>";
+    return;
+  }
+  top.innerHTML =
+    '<select id="est" aria-label="Estabelecimento">' +
+    (ests.length ? "" : '<option value="">Sem estabelecimentos</option>') +
+    ests
+      .map(
+        (e) =>
+          `<option value="${esc(e.id)}"${e.id === eid ? " selected" : ""}>${esc(e.nome)}</option>`
+      )
+      .join("") +
+    '</select>' +
+    (eid ? '<button class="l" data-a="renest">Renomear</button><button class="l" data-a="delest">Excluir</button>' : "") +
+    '<button class="l" data-a="newest">+ Novo estabelecimento</button>';
+  const app = $("#app");
+  if (!eid) {
+    app.innerHTML =
+      "<h2>Comece cadastrando um estabelecimento</h2><p class='mut'>Cada estabelecimento tem produtos, contagens e compras separados.</p>" +
+      fEst();
+    return;
+  }
+  const tabs = [
+    ["prod", "Produtos"],
+    ["cont", "Contagens"],
+    ["comp", "Compras"],
+    ["res", "Resultado do CMV"]
+  ];
+  let h =
+    '<nav class="t" aria-label="Seções">' +
+    tabs
+      .map((t) => `"<button data-tab="${t[0]}" aria-current="${tab === t[0]}">${t[1]}</button>"`)
+      .join("") +
+    "</nav>";
+  if (tab === "prod") h += vProd();
+  else h += vPer();
+  app.innerHTML = h;
+}
+const fEst = () =>
+  '<form class="g" data-f="est"><label>Nome do estabelecimento<input name="nome" required maxlength="80"></label><button>Cadastrar</button></form>';
+
+function vProd() {
+  let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Unidade de estoque<input name='un' placeholder='lata, kg, pacote' required maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
+  const at = ativos(),
+    arq = prods.filter((p) => p.arq);
+  const fim =
+    arq.length
+      ? "<h3>Produtos arquivados</h3><p class='mut'>Foram excluídos depois de ter contagens ou compras. Continuam no cálculo do CMV dos períodos em que aparecem.</p><div class='sc'><table><tr><th>Produto</th><th>Unidade</th><th></th></tr>" +
+        arq
+          .map(
+            (p) =>
+              `<tr><td>${esc(p.nome)}</td><td>${esc(p.un)}</td><td><button class="l" data-a="restprod" data-id="${esc(p.id)}">Restaurar</button></td></tr>`
+          )
+          .join("") +
+        "</table></div>"
+      : "";
+  if (!at.length)
+    return (
+      h +
+      "<p class='mut'>Nenhum produto ainda. O valor unitário é atualizado a cada compra lançada.</p>" +
+      fim
+    );
+  h += "<p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
+  return (
+    h +
+    "<div class='sc'><table><tr><th>Produto</th><th>Unidade</th><th>Valor unitário (R$)</th><th></th></tr>" +
+    at
+      .map(
+        (p) =>
+          `<tr><td>${esc(p.nome)}</td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
+      )
+      .join("") +
+    "</table></div>" +
+    fim
+  );
+}
+
+function vPer() {
+  let h = "<h2>Período</h2><div class='sel'>";
+  h += pers.length
+    ? `<select id="per" aria-label="Período">${pers.map((p) => `<option value="${esc(p.id)}"${p.id === pid ? " selected" : ""}>${dt(p.inicio)} a ${dt(p.fim)}</option>`).join("")}</select>`
+    : "";
+  h += "</div><form class='g' data-f='per'><label>Início<input type='date' name='ini' required></label><label>Fim<input type='date' name='fim' required></label><label>Faturamento (R$)<input name='fat' inputmode='decimal' placeholder='0,00'></label><button>Criar período</button></form>";
+  const p = per();
+  if (!p)
+    return (
+      h +
+      "<p class='mut'>Crie um período, por exemplo do dia 1º de um mês ao dia 1º do seguinte. O faturamento precisa cobrir o mesmo intervalo das contagens. A contagem inicial de um período novo já vem preenchida com a contagem final do período anterior.</p>"
+    );
+  if (!prods.length) return h + "<p class='mut'>Cadastre os produtos primeiro.</p>";
+  if (tab === "cont") {
+    h += "<h3>Contagens de estoque</h3>";
+    const pv = prevPer(p.inicio, p.id);
+    if (pv && Object.values(pv.final || {}).some((v) => v)) {
+      if (sameQ(p.inicial, pv.final))
+        h += `"<p class="mut">A contagem inicial é a contagem final do período ${dt(pv.inicio)} a ${dt(pv.fim)}.</p>"`;
+      else
+        h += `"<div class="warn">A contagem inicial está diferente da contagem final do período anterior (${dt(pv.inicio)} a ${dt(pv.fim)}). <button class="l" data-a="carry" data-id="${esc(pv.id)}">Usar a contagem final e os custos finais do período anterior</button></div>"`;
+    }
+    h +=
+      "<div class='sc'><table><tr><th>Produto</th><th>Un.</th><th>Contagem inicial</th><th>Custo unit. inicial (R$)</th><th>Contagem final</th><th class='r'>Custo unit. final</th></tr>" +
+      prods
+        .filter((x) => !x.arq || (p.inicial || {})[x.id] || (p.final || {})[x.id])
+        .map(
+          (x) =>
+            `<tr><td>${esc(x.nome)}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}"></td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}"></td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
+        )
+        .join("") +
+      "</table></div><p class='mut'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
+  }
+  if (tab === "comp") {
+    h +=
+      vImp() +
+      "<h3>Lançar compra</h3><form class='g' data-f='compra><label>Produto<select name='pr' required>" +
+      ativos()
+        .map((x) => `<option value="${esc(x.id)}">${esc(x.nome)} (${esc(x.un)})</option>`)
+        .join("") +
+      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque.</p>";
+    const c = compras(p);
+    h +=
+      c.length
+        ? "<div class='sc'><table><tr><th>Data</th><th>Produto</th><th>Fornecedor</th><th>Nota</th><th class='r'>Qtd. estoque</th><th class='r'>Valor</th><th></th></tr>" +
+          c
+            .map((x) => {
+              const pr = prods.find((y) => y.id === x.pr),
+                ref = x._id != null ? `data-id="${esc(x._id)}"` : `data-i="${x._leg}"`;
+              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pr.nome : "(removido)")}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
+            })
+            .join("") +
+          "</table></div>"
+        : "<p class='mut'>Nenhuma compra lançada neste período.</p>";
+  }
+  if (tab === "res") {
+    const { ini, fim, co, cmv, fat } = calc(p);
+    h += `<h3>CMV de ${dt(p.inicio)} a ${dt(p.fim)}</h3>`;
+    if (semCongelar(p))
+      h += `<div class="warn">Este período foi criado antes da correção e parte do estoque inicial ainda usa o valor unitário atual dos produtos, que muda com novas compras. Confira os custos na aba Contagens ou congele os valores atuais. <button class="l" data-a="congelar">Congelar custos iniciais agora</button></div>`;
+    h +=
+      `<div class="sel"><label class="mut">Faturamento (R$) <input data-c="fat" inputmode="decimal" value="${mi(fat)}"></label></div><div class="res" style="margin-top:1rem"><div><span>Estoque inicial</span><span>${brl(ini)}</span></div><div><span>+ Compras</span><span>${brl(co)}</span></div><div><span>− Estoque final</span><span>${brl(fim)}</span></div><div><b>CMV</b><b>${brl(cmv)}</b></div></div>` +
+      (compras(p).some((x) => !prods.some((y) => y.id === x.pr))
+        ? '<div class="warn">Há compras de produtos que foram apagados antes desta correção. O valor delas entra no CMV, mas as contagens desses produtos não. Confira na aba Compras os itens marcados como (removido).</div>'
+        : "") +
+      `<div class="big"><p>CMV sobre o faturamento</p><p class="n">${fat ? (cmv / fat) * 100 : "informe o faturamento"}</p></div><p class="mut">Estoque inicial valorizado pelo custo congelado do período. Estoque final pelo custo da última compra do período. Compras de outros períodos não alteram este resultado.</p>` +
+      (dl
+        ? `<h3>Exportar</h3><p class="mut">Planilha CSV, abre no Excel ou no Google Planilhas.</p><p><button data-a="expper">Exportar este período</button> <button class="l" data-a="expall">Exportar resumo de todos os períodos</button></p>`
+        : `<p class="mut">A exportação aparece aqui quando a página tem permissão para baixar arquivos.</p>`) +
+      `<p><button class="l" data-a="delper">Excluir este período</button></p>`;
+  }
+  return h;
+}
+
+const nrm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const tx = (el, t) => {
+  const n = el.getElementsByTagName(t)[0];
+  return n ? n.textContent.trim() : "";
+};
+async function readXml(files) {
+  const out = [],
+    lote = new Set(),
+    at = ativos();
+  for (const f of files) {
+    try {
+      const x = new DOMParser().parseFromString(await f.text(), "application/xml");
+      const inf = x.getElementsByTagName("infNFe")[0];
+      if (x.getElementsByTagName("parsererror").length || !inf) throw 0;
+      const em = inf.getElementsByTagName("emit")[0],
+        ch = (inf.getAttribute("Id") || "").replace(/^NFe/, ""),
+        cn = tx(em, "CNPJ");
+      // EXCLUSÕES 4: procura a nota em todos os períodos do estabelecimento e nos arquivos da mesma seleção.
+      const onde = ch ? pers.find((q) => compras(q).some((c) => c.ch === ch)) : null;
+      const dup = onde ? "já foi lançada no período de " + dt(onde.inicio) + " a " + dt(onde.fim) : ch && lote.has(ch) ? "está repetida nos arquivos selecionados" : "";
+      if (ch) lote.add(ch);
+      const items = [...inf.getElementsByTagName("det")].map((d) => {
+        const p = d.getElementsByTagName("prod")[0],
+          cod = tx(p, "cProd"),
+          desc = tx(p, "xProd"),
+          k = (cn + "_" + cod).replace(/[^A-Za-z0-9_-]/g, "");
+        const m = maps[k],
+          mp = m && (m.pr === "ign" || at.some((y) => y.id === m.pr)) ? m.pr : "",
+          g = at.find((y) => nrm(y.nome) === nrm(desc));
+        return { k, desc, un: tx(p, "uCom"), q: xnum(tx(p, "qCom")), v: Math.max(0, xnum(tx(p, "vProd")) - xnum(tx(p, "vDesc"))), pr: mp || (g ? g.id : ""), f: mp && m.f ? m.f : 1 };
+      });
+      out.push({ nm: f.name, nf: tx(inf, "nNF"), d: (tx(inf, "dhEmi") || tx(inf, "dEmi")).slice(0, 10), fo: tx(em, "xNome"), ch, dup, items });
+    } catch (e) {
+      out.push({ nm: f.name, erro: true, items: [] });
+    }
+  }
+  imp = out;
+  render();
+}
+function vImp() {
+  let h =
+    "<h3>Importar notas fiscais (XML)</h3><p class='mut'>Selecione um ou mais arquivos XML de NF-e. Você confere a correspondência dos itens antes de lançar. O que você confirmar fica salvo para as próximas notas do mesmo fornecedor.</p><input type='file' id='xml' accept='.xml,text/xml,application/xml' multiple aria-label='Arquivos XML'>";
+  if (!imp) return h;
+  imp.forEach((n, i) => {
+    if (n.erro) {
+      h += `<div class="warn">${esc(n.nm)}: não é um XML de NF-e válido.</div>`;
+      return;
+    }
+    h += `<h3>Nota ${esc(n.nf)} · ${esc(n.fo)} · ${dt(n.d)}</h3>`;
+    if (n.dup) {
+      h += `<div class="warn">Esta nota ${esc(n.dup)} e será ignorada.</div>`;
+      return;
+    }
+    h +=
+      "<div class='sc'><table><tr><th>Item da nota</th><th class='r'>Qtd.</th><th class='r'>Valor</th><th>Produto do estoque</th><th>Unidades de estoque por item</th></tr>" +
+      n.items
+        .map(
+          (x, j) =>
+            `<tr><td>${esc(x.desc)}</td><td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td><td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
+              .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(y.nome)} (${esc(y.un)})</option>`)
+              .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td></tr>`
+        )
+        .join("") +
+      "</table></div>";
+  });
+  return h + "<p><button data-a='impok'>Lançar notas no período</button> <button class='l' data-a='impcancel'>Cancelar</button></p>";
+}
+function impSet(t) {
+  const [i, j] = t.dataset.i2.split(".").map(Number),
+    x = imp[i].items[j];
+  if (t.dataset.k2 === "pr") x.pr = t.value;
+  else x.f = num(t.value) || 1;
+}
+// Atualiza o valor unitário do produto só se a compra não for mais antiga que a última já registrada.
+async function setPreco(id, u, d) {
+  const x = prods.find((y) => y.id === id);
+  d = d || new Date().toISOString().slice(0, 10);
+  if (x && x.precoData && d < x.precoData) return;
+  await db.doc("est/" + eid + "/produtos/" + id).update({ preco: u, precoData: d });
+}
+async function commitImp() {
+  const p = per(),
+    b = "est/" + eid,
+    add = [],
+    price = {},
+    mp = {},
+    todo = imp.filter((n) => !n.erro && !n.dup);
+  if (todo.some((n) => n.items.some((x) => !x.pr))) {
+    alert("Escolha um produto, ou Ignorar item, para todos os itens.");
+    return;
+  }
+  try {
+    for (const n of todo)
+      for (const x of n.items) {
+        if (x.pr === "ign") {
+          mp[x.k] = { pr: "ign", f: 1 };
+          continue;
+        }
+        let id = x.pr;
+        if (id === "new") {
+          const r = await db.collection(b + "/produtos").add({ nome: x.desc, un: (x.un || "un").toLowerCase(), preco: 0 });
+          id = r.id;
+          x.pr = id;
+        }
+        const qe = x.q * (x.f || 1),
+          v = x.v;
+        if (qe <= 0 || v <= 0) continue;
+        const nc = { pr: id, qe, v, fo: n.fo, nf: n.nf, d: n.d, ch: n.ch, ts: Date.now() };
+        add.push(nc);
+        mp[x.k] = { pr: id, f: x.f || 1 };
+        // EXCLUSÕES 3: várias linhas do mesmo produto na mesma nota viram média ponderada (total ÷ quantidade).
+        // Entre notas diferentes do lote, vale a de data mais recente.
+        const nk = todo.indexOf(n),
+          c0 = price[id];
+        if (!c0 || (n.d || "") >= c0.d && nk !== c0.n) price[id] = { n: nk, d: n.d || "", v: 0, q: 0 };
+        if (price[id].n === nk) {
+          price[id].v += x.v;
+          price[id].q += qe;
+        }
+      }
+    for (const id in price) {
+      const pr = prods.find((y) => y.id === id),
+        u = price[id].v / price[id].q;
+      price[id].u = u;
+      add.filter((c) => c.pr === id).forEach((c) => {
+        c.pa = pr ? pr.preco || 0 : 0;
+        if (c.ch === todo[price[id].n].ch) c.pu = u;
+      });
+    }
+    if (add.length) {
+      const l = {};
+      add.forEach((x) => (l[uid()] = x));
+      await db.doc(b + "/periodos/" + p.id).update({ lanc: l });
+    }
+    for (const id in price) await setPreco(id, price[id].u, price[id].d);
+    for (const k in mp) await db.doc(b + "/mapas/" + k).set(mp[k]);
+    imp = null;
+    render();
+  } catch (err) {
+    alert("Não foi possível lançar: " + (err.message || err.code));
+  }
+}
+// EXPORTAR: CSV com ponto e vírgula e vírgula decimal (abre direto no Excel em português).
+const cm = (n) => (Math.round((n || 0) * 100) / 100).toFixed(2).replace(".", ",");
+const cq = (n) => String(Math.round((n || 0) * 1000) / 1000).replace(".", ",");
+const ct = (v) => {
+  v = String(v ?? "");
+  return /^[=+\-@\t\r]/.test(v) ? "'" + v : v;
+};
+const csv = (rows) =>
+  "\ufeff" +
+  rows
+    .map((r) =>
+      r.map((v) => {
+        v = String(v ?? "");
+        return /[;"\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+      }).join(";")
+    )
+    .join("\r\n");
+const estNome = () => {
+  const e = ests.find((x) => x.id === eid);
+  return e ? e.nome : "";
+};
+async function baixar(nome, rows) {
+  if (!dl) {
+    alert("Esta página não tem permissão para baixar arquivos.");
+    return;
+  }
+  try {
+    await dl.save({ filename: nome.replace(/[\\/:*?"<>|]+/g, "-") + ".csv", data: csv(rows) });
+  } catch (err) {
+    if (err && err.code === "declined") return;
+    alert(err && err.code === "rate_limited" ? "Já há um download aguardando confirmação. Tente de novo em instantes." : "Não foi possível baixar o arquivo.");
+  }
+}
+function expPer(p) {
+  const r = calc(p),
+    c = compras(p),
+    rows = [
+      ["Estabelecimento", ct(estNome())],
+      ["Período", dt(p.inicio) + " a " + dt(p.fim)],
+      ["Faturamento (R$)", cm(r.fat)],
+      ["Estoque inicial (R$)", cm(r.ini)],
+      ["Compras (R$)", cm(r.co)],
+      ["Estoque final (R$)", cm(r.fim)],
+      ["CMV (R$)", cm(r.cmv)],
+      ["CMV sobre o faturamento (%)", r.pc == null ? "" : cm(r.pc)],
+      [],
+      ["Produto", "Unidade", "Contagem inicial", "Custo unit. inicial (R$)", "Estoque inicial (R$)", "Qtd. comprada", "Compras (R$)", "Contagem final", "Custo unit. final (R$)", "Estoque final (R$)", "Consumo (qtd.)", "CMV (R$)"]
+    ];
+  prods.forEach((x) => {
+    const q0 = (p.inicial || {})[x.id] || 0,
+      q1 = (p.final || {})[x.id] || 0,
+      cc = c.filter((y) => y.pr === x.id);
+    if (x.arq && !q0 && !q1 && !cc.length) return;
+    const u0 = custoIni(p, x.id),
+      u1 = custoFim(p, x.id),
+      qc = cc.reduce((t, y) => t + (y.qe || 0), 0),
+      vc = cc.reduce((t, y) => t + (y.v || 0), 0);
+    rows.push([ct(x.nome) + (x.arq ? " (arquivado)" : ""), ct(x.un), cq(q0), cm(u0), cm(q0 * u0), cq(qc), cm(vc), cq(q1), cm(u1), cm(q1 * u1), cq(q0 + qc - q1), cm(q0 * u0 + vc - q1 * u1)]);
+  });
+  const orf = c.filter((y) => !prods.some((x) => x.id === y.pr));
+  if (orf.length) {
+    const v = orf.reduce((t, y) => t + (y.v || 0), 0);
+    rows.push(["(produtos removidos)", "", "", "", "", cq(orf.reduce((t, y) => t + (y.qe || 0), 0)), cm(v), "", "", "", cm(v)]);
+  }
+  rows.push([], ["Compras"], ["Data", "Produto", "Fornecedor", "Nota", "Qtd. estoque", "Valor (R$)"]);
+  c.forEach((y) => {
+    const x = prods.find((z) => z.id === y.pr);
+    rows.push([dt(y.d), ct(x ? x.nome : "(removido)"), ct(y.fo), ct(y.nf), cq(y.qe), cm(y.v)]);
+  });
+  return baixar("CMV " + estNome() + " " + dt(p.inicio).replace(/\//g, "-") + " a " + dt(p.fim).replace(/\//g, "-"), rows);
+}
+function expAll() {
+  const rows = [
+    ["Estabelecimento", ct(estNome())],
+    [],
+    ["Início", "Fim", "Faturamento (R$)", "Estoque inicial (R$)", "Compras (R$)", "Estoque final (R$)", "CMV (R$)", "CMV sobre o faturamento (%)"]
+  ];
+  pers
+    .slice()
+    .sort((a, c) => (a.inicio || "").localeCompare(c.inicio || ""))
+    .forEach((p) => {
+      const r = calc(p);
+      rows.push([dt(p.inicio), dt(p.fim), cm(r.fat), cm(r.ini), cm(r.co), cm(r.fim), cm(r.cmv), r.pc == null ? "" : cm(r.pc)]);
+    });
+  return baixar("CMV " + estNome() + " resumo dos períodos", rows);
+}
+// ESTABELECIMENTO: excluir apaga produtos, períodos e mapas de NF-e; pede o nome para confirmar.
+async function delEst() {
+  const e = ests.find((x) => x.id === eid);
+  if (!e) return;
+  const n = prompt(`Isto apaga "${e.nome}" com todos os produtos, períodos, contagens e compras. Não dá para desfazer.\n\nDigite o nome do estabelecimento para confirmar:`);
+  if (n === null) return;
+  if (n.trim().toLowerCase() !== String(e.nome || "").trim().toLowerCase()) {
+    alert("O nome não confere. Nada foi excluído.");
+    return;
+  }
+  const id = eid;
+  unsubs.forEach((f) => f());
+  unsubs = [];
+  try {
+    for (const c of ["produtos", "periodos", "mapas"]) {
+      const s = await db.collection("est/" + id + "/" + c).get();
+      for (const d of s.docs) await db.doc("est/" + id + "/" + c + "/" + d.id).delete();
+    }
+    await db.doc("est/" + id).delete();
+    eid = "";
+    sub();
+  } catch (err) {
+    alert("A exclusão não terminou: " + (err.message || err.code) + ". Tente de novo.");
+    sub();
+  }
+}
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-tab],[data-a]");
+  if (!t || !db) return;
+  if (t.dataset.tab) {
+    tab = t.dataset.tab;
+    render();
+    return;
+  }
+  const a = t.dataset.a,
+    p = per(),
+    b = "est/" + eid;
+  try {
+    if (a === "newest") {
+      eid = "";
+      sub();
+    }
+    if (a === "renest") {
+      const x = ests.find((y) => y.id === eid),
+        n = x && prompt("Novo nome do estabelecimento:", x.nome);
+      if (n && n.trim() && n.trim() !== x.nome) await db.doc("est/" + eid).update({ nome: n.trim().slice(0, 80) });
+    }
+    if (a === "delest") {
+      await delEst();
+      return;
+    }
+    if (a === "expper") await expPer(p);
+    if (a === "expall") await expAll();
+    if (a === "carry") {
+      const pv = pers.find((x) => x.id === t.dataset.id);
+      if (
+        pv &&
+        (!Object.values(p.inicial || {}).some((v) => v) || confirm("Substituir a contagem inicial e os custos iniciais deste período pelos finais do período anterior?"))
+      ) {
+        const q = {},
+          u = {};
+        prods.forEach((x) => {
+          q[x.id] = (pv.final || {})[x.id] || 0;
+          u[x.id] = custoFim(pv, x.id);
+        }); // todas as chaves: o update mescla objetos
+        await db.doc(b + "/periodos/" + p.id).update({ inicial: q, custoIni: u });
+      }
+    }
+    if (a === "impcancel") {
+      imp = null;
+      render();
+    }
+    if (a === "impok") await commitImp();
+    if (a === "delprod") {
+      const id = t.dataset.id;
+      if (emUso(id)) {
+        if (confirm("Este produto tem contagens ou compras lançadas. Ele será arquivado: sai das listas, mas continua no cálculo do CMV dos períodos em que aparece. Você pode restaurá-lo depois. Continuar?"))
+          await db.doc(b + "/produtos/" + id).update({ arq: true });
+      } else if (confirm("Excluir este produto?")) await db.doc(b + "/produtos/" + id).delete();
+    }
+    if (a === "restprod") await db.doc(b + "/produtos/" + t.dataset.id).update({ arq: false });
+    if (a === "delper" && confirm("Excluir este período e seus lançamentos?")) {
+      const snap = pers.slice(),
+        rem = compras(p),
+        pidx = p.id;
+      await db.doc(b + "/periodos/" + pidx).delete();
+      await reverterPrecos(rem, (q, c) => q.id === pidx, snap);
+      tab = "cont";
+    }
+    if (a === "delcompra" && confirm("Excluir esta compra?")) {
+      const snap = pers.slice(),
+        sid = t.dataset.id,
+        si = t.dataset.i,
+        fora = (q, c) => q.id === p.id && (sid ? c._id === sid : c._id == null && String(c._leg) === si);
+      const rem = compras(p).filter((c) => fora(p, c));
+      if (t.dataset.id) await db.doc(b + "/periodos/" + p.id).update({ lanc: { [t.dataset.id]: { del: true } } });
+      else {
+        const c = (p.compras || []).slice();
+        c.splice(+t.dataset.i, 1);
+        await db.doc(b + "/periodos/" + p.id).update({ compras: c });
+      } // compra antiga (formato anterior)
+      await reverterPrecos(rem, fora, snap);
+    }
+    if (a === "congelar") {
+      const m = {};
+      prods.forEach((x) => {
+        if ((p.custoIni || {})[x.id] == null) m[x.id] = x.preco || 0;
+      });
+      await db.doc(b + "/periodos/" + p.id).update({ custoIni: m });
+    }
+  } catch (err) {
+    alert("Não foi possível salvar: " + (err.message || err.code));
+  }
+});
+document.addEventListener("submit", async (e) => {
+  const f = e.target.dataset.f;
+  if (!f || !db) return;
+  e.preventDefault();
+  const d = Object.fromEntries(new FormData(e.target)),
+    b = "est/" + eid;
+  try {
+    if (f === "est") {
+      const r = await db.collection("est").add({ nome: d.nome.trim() });
+      eid = r.id;
+      sub();
+    }
+    if (f === "prod") await db.collection(b + "/produtos").add({ nome: d.nome.trim(), un: d.un.trim(), preco: num(d.preco) });
+    if (f === "per") {
+      if (!d.ini || !d.fim || d.fim <= d.ini) {
+        alert("A data de fim precisa ser depois da data de início.");
+        return;
+      }
+      const ov = pers.find((x) => d.ini < x.fim && x.inicio < d.fim);
+      if (ov && !confirm(`Este período se sobrepõe ao de ${dt(ov.inicio)} a ${dt(ov.fim)}. Criar mesmo assim?`)) return;
+      const pv = prevPer(d.ini); // a contagem inicial nasce igual à contagem final do período anterior
+      const r = await db.collection(b + "/periodos").add({
+        inicio: d.ini,
+        fim: d.fim,
+        faturamento: num(d.fat),
+        inicial: pv ? { ...(pv.final || {}) } : {},
+        final: {},
+        lanc: {},
+        custoIni: custosNovoPeriodo(d.ini)
+      });
+      pid = r.id;
+      if (tab === "prod") tab = "cont";
+    }
+    if (f === "compra") {
+      const p = per(),
+        qe = num(d.q) * (num(d.f) || 1),
+        v = num(d.v);
+      if (qe <= 0 || v <= 0) {
+        alert("Informe quantidade e valor maiores que zero.");
+        return;
+      }
+      await db.doc(b + "/periodos/" + p.id).update({
+        lanc: {
+          [uid()]: {
+            pr: d.pr,
+            qe,
+            v,
+            fo: d.fo.trim(),
+            nf: d.nf.trim(),
+            d: d.d,
+            ts: Date.now(),
+            pa: (prods.find((y) => y.id === d.pr) || {}).preco || 0,
+            pu: v / qe
+          }
+        }
+      });
+      await setPreco(d.pr, v / qe, d.d);
+    }
+    const ff = document.querySelector('form[data-f="' + f + '"]');
+    if (ff && f !== "est") ff.reset(); // os formulários agora sobrevivem aos redesenhos
+    if (f !== "est") render();
+  } catch (err) {
+    alert("Não foi possível salvar: " + (err.message || err.code));
+  }
+});
+document.addEventListener("change", async (e) => {
+  const t = e.target;
+  if (!db) return;
+  if (t.id === "xml") {
+    await readXml(t.files);
+    t.value = "";
+    return;
+  }
+  if (t.dataset.i2 !== undefined) {
+    impSet(t);
+    return;
+  }
+  if (t.id === "est") {
+    eid = t.value;
+    sub();
+    return;
+  }
+  if (t.id === "per") {
+    pid = t.value;
+    render();
+    return;
+  }
+  if (t.name === "ini" && t.form && t.form.dataset.f === "per") {
+    t.form.fim.min = t.value;
+    return;
+  }
+  const c = t.dataset.c;
+  if (!c) return;
+  const b = "est/" + eid,
+    p = per();
+  try {
+    if (c === "preco") await db.doc(b + "/produtos/" + t.dataset.id).update({ preco: num(t.value), precoData: "" });
+    if (c === "qty") {
+      const k = t.dataset.k,
+        id = t.dataset.id,
+        u = { [k]: { [id]: num(t.value) } };
+      if (k === "inicial" && (p.custoIni || {})[id] == null) u.custoIni = { [id]: custoIni(p, id) };
+      await db.doc(b + "/periodos/" + p.id).update(u);
+    } // só a chave deste produto: não apaga o que outra pessoa digitou
+    if (c === "cini") await db.doc(b + "/periodos/" + p.id).update({ custoIni: { [t.dataset.id]: num(t.value) } });
+    if (c === "fat") await db.doc(b + "/periodos/" + p.id).update({ faturamento: num(t.value) });
+  } catch (err) {
+    alert("Não foi possível salvar: " + (err.message || err.code));
+  }
+});
+
+render();
+(async () => {
+  try {
+    db = await claude.use("db");
+  } catch (e) {
+    db = null;
+  }
+  try {
+    dl = await claude.use("downloads");
+  } catch (e) {
+    dl = null;
+  }
+  ready = true;
+  if (!db) {
+    render();
+    return;
+  }
+  db.collection("est").onSnapshot((s) => {
+    ests = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, c) => (a.nome || "").localeCompare(c.nome || "", "pt-BR"));
+    if (!eid && ests.length) {
+      eid = ests[0].id;
+      sub();
+    } else render(true);
+  });
+})();
