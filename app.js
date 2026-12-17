@@ -196,6 +196,8 @@
 
 const $ = (s) => document.querySelector(s);
 
+// nome do produto com a marca
+const pn = (x) => (x.nome || "") + (x.marca ? " · " + x.marca : "");
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -496,16 +498,16 @@ const fEst = () =>
   '<form class="g" data-f="est"><label>Nome do estabelecimento<input name="nome" required maxlength="80"></label><button>Cadastrar</button></form>';
 
 function vProd() {
-  let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Unidade de estoque<input name='un' placeholder='lata, kg, pacote' required maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
+  let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Marca<input name='marca' maxlength='60'></label><label>Unidade de estoque<input name='un' placeholder='lata, kg, pacote' required maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
   const at = ativos(),
     arq = prods.filter((p) => p.arq);
   const fim =
     arq.length
-      ? "<h3>Produtos arquivados</h3><p class='mut'>Foram excluídos depois de ter contagens ou compras. Continuam no cálculo do CMV dos períodos em que aparecem.</p><div class='sc'><table><tr><th>Produto</th><th>Unidade</th><th></th></tr>" +
+      ? "<h3>Produtos arquivados</h3><p class='mut'>Foram excluídos depois de ter contagens ou compras. Continuam no cálculo do CMV dos períodos em que aparecem.</p><div class='sc'><table><tr><th>Produto</th><th>Marca</th><th>Unidade</th><th></th></tr>" +
         arq
           .map(
             (p) =>
-              `<tr><td>${esc(p.nome)}</td><td>${esc(p.un)}</td><td><button class="l" data-a="restprod" data-id="${esc(p.id)}">Restaurar</button></td></tr>`
+              `<tr><td>${esc(p.nome)}</td><td>${esc(p.marca)}</td><td>${esc(p.un)}</td><td><button class="l" data-a="restprod" data-id="${esc(p.id)}">Restaurar</button></td></tr>`
           )
           .join("") +
         "</table></div>"
@@ -519,11 +521,11 @@ function vProd() {
   h += "<p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
   return (
     h +
-    "<div class='sc'><table><tr><th>Produto</th><th>Unidade</th><th>Valor unitário (R$)</th><th></th></tr>" +
+    "<div class='sc'><table><tr><th>Produto</th><th>Marca</th><th>Unidade</th><th>Valor unitário (R$)</th><th></th></tr>" +
     at
       .map(
         (p) =>
-          `<tr><td>${esc(p.nome)}</td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
+          `<tr><td>${esc(p.nome)}</td><td><input data-c="marca" data-id="${esc(p.id)}" maxlength="60" value="${esc(p.marca)}" aria-label="Marca de ${esc(p.nome)}"></td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
       )
       .join("") +
     "</table></div>" +
@@ -559,7 +561,7 @@ function vPer() {
         .filter((x) => !x.arq || (p.inicial || {})[x.id] || (p.final || {})[x.id])
         .map(
           (x) =>
-            `<tr><td>${esc(x.nome)}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}"></td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}"></td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
+            `<tr><td>${esc(pn(x))}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}"></td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}"></td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
         )
         .join("") +
       "</table></div><p class='mut'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
@@ -569,7 +571,7 @@ function vPer() {
       vImp() +
       "<h3>Lançar compra</h3><form class='g' data-f='compra><label>Produto<select name='pr' required>" +
       ativos()
-        .map((x) => `<option value="${esc(x.id)}">${esc(x.nome)} (${esc(x.un)})</option>`)
+        .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(x.un)})</option>`)
         .join("") +
       "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque.</p>";
     const c = compras(p);
@@ -580,7 +582,7 @@ function vPer() {
             .map((x) => {
               const pr = prods.find((y) => y.id === x.pr),
                 ref = x._id != null ? `data-id="${esc(x._id)}"` : `data-i="${x._leg}"`;
-              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pr.nome : "(removido)")}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
+              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pn(pr) : "(removido)")}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
             })
             .join("") +
           "</table></div>"
@@ -664,7 +666,7 @@ function vImp() {
         .map(
           (x, j) =>
             `<tr><td>${esc(x.desc)}</td><td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td><td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
-              .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(y.nome)} (${esc(y.un)})</option>`)
+              .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(pn(y))} (${esc(y.un)})</option>`)
               .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td></tr>`
         )
         .join("") +
@@ -793,7 +795,7 @@ function expPer(p) {
       ["CMV (R$)", cm(r.cmv)],
       ["CMV sobre o faturamento (%)", r.pc == null ? "" : cm(r.pc)],
       [],
-      ["Produto", "Unidade", "Contagem inicial", "Custo unit. inicial (R$)", "Estoque inicial (R$)", "Qtd. comprada", "Compras (R$)", "Contagem final", "Custo unit. final (R$)", "Estoque final (R$)", "Consumo (qtd.)", "CMV (R$)"]
+      ["Produto", "Marca", "Unidade", "Contagem inicial", "Custo unit. inicial (R$)", "Estoque inicial (R$)", "Qtd. comprada", "Compras (R$)", "Contagem final", "Custo unit. final (R$)", "Estoque final (R$)", "Consumo (qtd.)", "CMV (R$)"]
     ];
   prods.forEach((x) => {
     const q0 = (p.inicial || {})[x.id] || 0,
@@ -804,7 +806,7 @@ function expPer(p) {
       u1 = custoFim(p, x.id),
       qc = cc.reduce((t, y) => t + (y.qe || 0), 0),
       vc = cc.reduce((t, y) => t + (y.v || 0), 0);
-    rows.push([ct(x.nome) + (x.arq ? " (arquivado)" : ""), ct(x.un), cq(q0), cm(u0), cm(q0 * u0), cq(qc), cm(vc), cq(q1), cm(u1), cm(q1 * u1), cq(q0 + qc - q1), cm(q0 * u0 + vc - q1 * u1)]);
+    rows.push([ct(x.nome) + (x.arq ? " (arquivado)" : ""), ct(x.marca || ""), ct(x.un), cq(q0), cm(u0), cm(q0 * u0), cq(qc), cm(vc), cq(q1), cm(u1), cm(q1 * u1), cq(q0 + qc - q1), cm(q0 * u0 + vc - q1 * u1)]);
   });
   const orf = c.filter((y) => !prods.some((x) => x.id === y.pr));
   if (orf.length) {
@@ -814,7 +816,7 @@ function expPer(p) {
   rows.push([], ["Compras"], ["Data", "Produto", "Fornecedor", "Nota", "Qtd. estoque", "Valor (R$)"]);
   c.forEach((y) => {
     const x = prods.find((z) => z.id === y.pr);
-    rows.push([dt(y.d), ct(x ? x.nome : "(removido)"), ct(y.fo), ct(y.nf), cq(y.qe), cm(y.v)]);
+    rows.push([dt(y.d), ct(x ? pn(x) : "(removido)"), ct(y.fo), ct(y.nf), cq(y.qe), cm(y.v)]);
   });
   return baixar("CMV " + estNome() + " " + dt(p.inicio).replace(/\//g, "-") + " a " + dt(p.fim).replace(/\//g, "-"), rows);
 }
@@ -959,7 +961,7 @@ document.addEventListener("submit", async (e) => {
       eid = r.id;
       sub();
     }
-    if (f === "prod") await db.collection(b + "/produtos").add({ nome: d.nome.trim(), un: d.un.trim(), preco: num(d.preco) });
+    if (f === "prod") await db.collection(b + "/produtos").add({ nome: d.nome.trim(), marca: (d.marca || "").trim(), un: d.un.trim(), preco: num(d.preco) });
     if (f === "per") {
       if (!d.ini || !d.fim || d.fim <= d.ini) {
         alert("A data de fim precisa ser depois da data de início.");
@@ -1043,6 +1045,7 @@ document.addEventListener("change", async (e) => {
   const b = "est/" + eid,
     p = per();
   try {
+    if (c === "marca") await db.doc(b + "/produtos/" + t.dataset.id).update({ marca: t.value.trim() });
     if (c === "preco") await db.doc(b + "/produtos/" + t.dataset.id).update({ preco: num(t.value), precoData: "" });
     if (c === "qty") {
       const k = t.dataset.k,
