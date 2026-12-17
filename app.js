@@ -569,7 +569,7 @@ function vPer() {
   if (tab === "comp") {
     h +=
       vImp() +
-      "<h3>Lançar compra</h3><form class='g' data-f='compra><label>Produto<select name='pr' required>" +
+      "<h3>Lançar compra</h3><form class='g' data-f='compra'><label>Produto<select name='pr' required>" +
       ativos()
         .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(x.un)})</option>`)
         .join("") +
