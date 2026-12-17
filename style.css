@@ -261,3 +261,9 @@ td:has(input) {
   padding: 0.8rem 1rem;
   margin: 1rem 0;
 }
+
+/* login e conexão (Supabase) */
+.conta{display:flex;gap:.3rem;align-items:center;flex-wrap:wrap;font-size:.85rem}
+form.login{max-width:520px}
+.conexao{position:sticky;top:0;z-index:10;margin:0}
+button:disabled{opacity:.6;cursor:wait}
