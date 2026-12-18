@@ -322,3 +322,16 @@ tr.ok td {
 .cx select {
   flex: 0 0 4.2rem;
 }
+
+pre.ocr {
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+  background: var(--surface);
+  padding: 0.8rem;
+  max-height: 20rem;
+  overflow: auto;
+}
+
+td input[data-k2="desc"] {
+  min-width: 14rem;
+}

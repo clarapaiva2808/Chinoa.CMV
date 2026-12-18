@@ -792,79 +792,163 @@ async function readXml(files) {
   render();
 }
 
-// FOTO DA NOTA: a foto é reduzida no navegador e enviada à função "ler-nota" do Supabase,
-// que usa o Claude para ler os itens. O resultado entra na mesma conferência do XML.
+// FOTO DA NOTA (grátis): o texto da foto é lido no próprio navegador com o Tesseract.js (OCR gratuito,
+// sem conta e sem chave). Depois, regras simples acham fornecedor, CNPJ, número, data, chave e itens,
+// que entram na mesma conferência do XML. O OCR erra mais que o XML: por isso tudo fica editável.
 const FOTO_MAX = 6;
-const lerArq = (f) =>
-  new Promise((ok, erro) => {
-    const r = new FileReader();
-    r.onload = () => ok(String(r.result).split(",")[1]);
-    r.onerror = () => erro(r.error);
-    r.readAsDataURL(f);
-  });
+const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@7/dist/tesseract.min.js";
+let ocrPct = 0;
+const carregarTess = () =>
+  window.Tesseract
+    ? Promise.resolve()
+    : new Promise((ok, erro) => {
+        const s = document.createElement("script");
+        s.src = (window.CHINOA_TESS && window.CHINOA_TESS.script) || TESS;
+        s.onload = ok;
+        s.onerror = () => erro(new Error("não foi possível baixar o leitor de texto. Confira a internet."));
+        document.head.appendChild(s);
+      });
+// Foto em tons de cinza, com contraste reforçado e no máximo 2400 px: o OCR acerta mais.
 async function prepFoto(f) {
-  if (f.type === "application/pdf") return { tipo: f.type, dados: await lerArq(f) };
-  // Reduz para no máximo 2400 px no lado maior, em JPEG: letras da nota continuam legíveis e o envio fica leve.
   const img = await createImageBitmap(f).catch(() => null);
   if (!img) throw new Error(f.name + " não é uma imagem que o navegador consiga abrir (use JPG ou PNG).");
-  const s = Math.min(1, 2400 / Math.max(img.width, img.height)),
+  const s = Math.min(2400 / Math.max(img.width, img.height), 2),
     cv = document.createElement("canvas");
   cv.width = Math.round(img.width * s);
   cv.height = Math.round(img.height * s);
-  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
-  return { tipo: "image/jpeg", dados: cv.toDataURL("image/jpeg", 0.85).split(",")[1] };
+  const cx = cv.getContext("2d");
+  cx.filter = "grayscale(1) contrast(1.4)";
+  cx.drawImage(img, 0, 0, cv.width, cv.height);
+  return cv;
+}
+// Número escrito na nota: "1.234,56" -> 1234.56; "6,0000" -> 6; "2" -> 2
+const onum = (s) => {
+  s = String(s || "").replace(/[Oo]/g, "0").replace(/\s/g, "");
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  const n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+};
+const UNS = "UN|UND|UNID|KG|G|GR|L|LT|ML|CX|PC|PCT|PT|FD|FDO|DZ|SC|SAC|BD|BDJ|GF|GL|EMB|LATA|LAT|BAL|M|MT|PAR|KIT|RL|POTE|BAR|TB|SAQ";
+const NUM = "\\d+(?:[.,]\\d+)*";
+// Cupom (NFC-e/SAT): "001 7891234567890 ARROZ TIO JOAO 5KG 2 UN X 16,45 32,90"
+const RX_CUPOM = new RegExp(`(${NUM})\\s*(${UNS})\\s*[xX*×]\\s*(${NUM})\\s+(?:[A-Z]\\d{0,2}\\s+)?(${NUM})\\s*[A-Z]?\\s*$`, "i");
+// DANFE (NF-e): "12345 MAIONESE 500G 21039011 0102 5102 UN 6,0000 9,9000 59,40 ..."
+const RX_DANFE = new RegExp(`^(\\S+)\\s+(.+?)\\s+(\\d{8})\\s+\\d{3,4}\\s+\\d{4}\\s+(${UNS})\\s+(${NUM})\\s+(${NUM})\\s+(${NUM})`, "i");
+function lerTexto(txt) {
+  const ls = txt.split(/\n/).map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean),
+    itens = [];
+  let cnpj = "",
+    fo = "",
+    d = "",
+    nf = "",
+    ch = "";
+  ls.forEach((l, i) => {
+    const c = !cnpj && l.match(/(\d{2}[.,]?\d{3}[.,]?\d{3}\s?\/\s?\d{4}\s?-?\s?\d{2})/);
+    if (c) {
+      cnpj = c[1].replace(/\D/g, "");
+      // o nome do emitente costuma vir na linha do CNPJ ou logo acima
+      const antes = l.slice(0, c.index).replace(/CNPJ[:\s]*/i, "").trim();
+      fo = antes.length > 3 ? antes : (ls.slice(Math.max(0, i - 3), i).reverse().find((x) => /[A-Za-z]{3}/.test(x) && !/DANFE|DOCUMENTO|AUXILIAR|NOTA FISCAL|CONSUMIDOR/i.test(x)) || "");
+    }
+    const dt0 = !d && l.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    if (dt0) d = `${dt0[3]}-${dt0[2]}-${dt0[1]}`;
+    const n0 = !nf && l.match(/(?:N[º°oO.]{0,2}|N[UÚ]MERO|NFC?-?e)\s*[:.]?\s*(\d{1,3}(?:\.\d{3})+|\d{3,9})\b/i);
+    if (n0) nf = n0[1].replace(/\D/g, "").replace(/^0+/, "");
+    const k0 = !ch && l.replace(/[^\d]/g, "");
+    if (k0 && k0.length === 44) ch = k0;
+    let m = l.match(RX_DANFE);
+    if (m) {
+      itens.push({ cod: m[1], desc: m[2], un: m[4], q: onum(m[5]), v: onum(m[7]) });
+      return;
+    }
+    m = l.match(RX_CUPOM);
+    if (m) {
+      let desc = l.slice(0, m.index).replace(/^\d{1,3}\s+/, "").trim(),
+        cod = "";
+      const cm = desc.match(/^(\d{4,14})\s+(.*)$/);
+      if (cm) {
+        cod = cm[1];
+        desc = cm[2];
+      }
+      // descrição na linha de cima (cupom em duas linhas)
+      if (desc.replace(/[^A-Za-z]/g, "").length < 3 && i > 0) {
+        desc = ls[i - 1].replace(/^\d{1,3}\s+/, "").trim();
+        const cm2 = desc.match(/^(\d{4,14})\s+(.*)$/);
+        if (cm2) {
+          cod = cod || cm2[1];
+          desc = cm2[2];
+        }
+      }
+      itens.push({ cod, desc, un: m[2], q: onum(m[1]), v: onum(m[4]) });
+    }
+  });
+  return { cnpj, fo: fo.replace(/[^\wÀ-ú&.,\- ]/g, "").trim(), d, nf, ch, itens };
 }
 async function readFoto(files) {
   files = [...files];
   if (!files.length) return;
-  if (!window.chinoaLerNota) {
-    alert("A leitura de fotos funciona só no site online (com login).");
-    return;
-  }
   if (files.length > FOTO_MAX) {
     alert(`Envie no máximo ${FOTO_MAX} fotos por vez.`);
     return;
   }
-  lendo = files.length > 1 ? `Lendo ${files.length} fotos… pode levar até um minuto.` : "Lendo a foto… pode levar até um minuto.";
   imp = null;
+  ocrPct = 0;
+  lendo = "Preparando o leitor de texto… na primeira vez ele baixa uns 10 MB.";
   render();
+  let w;
   try {
-    const arquivos = [];
-    for (const f of files) arquivos.push(await prepFoto(f));
-    const r = await window.chinoaLerNota(arquivos),
-      lote = new Set(),
-      at = ativos(),
-      nm = files.map((f) => f.name).join(", ");
-    imp = (r.notas || []).map((n) => {
-      const ch = /^\d{44}$/.test(n.chave || "") ? n.chave : "",
-        cn = String(n.cnpj || "").replace(/\D/g, ""),
-        nf = String(n.numero || "").replace(/^0+/, ""),
-        d = /^\d{4}-\d{2}-\d{2}$/.test(n.data || "") ? n.data : "";
-      return {
-        nm,
-        foto: true,
-        nf,
-        d,
-        fo: n.fornecedor || "",
-        ch,
-        aviso: n.aviso || "",
-        dup: dupNota(ch, nf, n.fornecedor, lote),
-        items: (n.itens || []).filter((x) => x.descricao).map((x) => mkItem(cn, String(x.codigo || "").trim(), x.descricao.trim(), x.unidade || "", +x.quantidade || 0, +x.valor_total || 0, at))
-      };
+    await carregarTess();
+    const op = window.CHINOA_TESS || {};
+    w = await window.Tesseract.createWorker("por", 1, {
+      ...(op.workerPath ? { workerPath: op.workerPath, corePath: op.corePath, langPath: op.langPath } : {}),
+      logger: (m) => {
+        if (m.status === "recognizing text") {
+          const p = Math.round(m.progress * 100);
+          if (p !== ocrPct) {
+            ocrPct = p;
+            const el = document.getElementById("ocrp");
+            if (el) el.textContent = p + "%";
+          }
+        }
+      }
     });
-    if (!imp.length) imp = [{ nm, erro: true, items: [] }];
+    await w.setParameters({ preserve_interword_spaces: "1" });
+    let txt = "";
+    for (let i = 0; i < files.length; i++) {
+      lendo = `Lendo ${files.length > 1 ? "a foto " + (i + 1) + " de " + files.length : "a foto"}… `;
+      render();
+      const r = await w.recognize(await prepFoto(files[i]));
+      txt += r.data.text + "\n";
+    }
+    const n = lerTexto(txt),
+      at = ativos();
+    imp = [
+      {
+        nm: files.map((f) => f.name).join(", "),
+        foto: true,
+        txt,
+        nf: n.nf,
+        d: n.d,
+        fo: n.fo,
+        ch: n.ch,
+        cn: n.cnpj,
+        dup: dupNota(n.ch, n.nf, n.fo, new Set()),
+        items: n.itens.map((x) => mkItem(n.cnpj, x.cod, x.desc, x.un, x.q, x.v, at))
+      }
+    ];
     impTab = "foto";
   } catch (err) {
-    alert("Não foi possível ler a nota: " + (err.message || err));
+    alert("Não foi possível ler a foto: " + (err.message || err));
   }
+  if (w) w.terminate();
   lendo = "";
   render();
 }
 function vFoto() {
   let h =
-    "<h3>Cadastrar compras pela foto da nota</h3><p class='mut'>Tire uma foto da nota fiscal (ou escolha fotos e PDFs já salvos). A nota inteira precisa aparecer, reta e bem iluminada. Uma nota longa pode ir em várias fotos de uma vez. Os itens lidos aparecem abaixo para você conferir antes de lançar: corrija quantidade e valor se algo saiu errado e escolha o produto do estoque de cada item, ou Criar produto novo para cadastrá-lo. O que você confirmar fica salvo para as próximas notas, como no XML.</p>" +
-    `<p><label class='bt'>Tirar foto<input type='file' id='foto' accept='image/*' capture='environment' hidden></label> <label class='bt l'>Escolher fotos ou PDF<input type='file' id='foto2' accept='image/*,application/pdf' multiple hidden></label></p>`;
-  if (lendo) return h + `<div class="warn">${esc(lendo)}</div>`;
+    "<h3>Cadastrar compras pela foto da nota</h3><p class='mut'>Tire uma foto da nota fiscal ou escolha fotos já salvas. A leitura é feita no próprio aparelho e é grátis. A nota precisa aparecer inteira, reta, sem sombra e bem iluminada. Se a nota for longa, mande várias fotos de uma vez, que elas são juntadas numa nota só. A leitura erra às vezes: confira cada item e corrija o nome, a quantidade e o valor antes de lançar. Use “Adicionar item” para o que não foi lido e escolha o produto do estoque de cada item, ou “Criar produto novo”. O que você confirmar fica salvo para as próximas notas.</p>" +
+    `<p><label class='bt'>Tirar foto<input type='file' id='foto' accept='image/*' capture='environment' hidden></label> <label class='bt l'>Escolher fotos<input type='file' id='foto2' accept='image/*' multiple hidden></label></p>`;
+  if (lendo) return h + `<div class="warn">${esc(lendo)}<span id="ocrp">${ocrPct ? ocrPct + "%" : ""}</span></div>`;
   return h + (impTab === "foto" ? vRev() : "");
 }
 function vImp() {
@@ -884,7 +968,7 @@ function vRev() {
     h += `<h3>Nota ${esc(n.nf || "sem número")} · ${esc(n.fo || "fornecedor não lido")} · ${n.d ? dt(n.d) : "sem data"}</h3>`;
     if (n.foto)
       h += `<div class='g'><label>Fornecedor<input data-n="${i}" data-k3="fo" value="${esc(n.fo)}" maxlength="80"></label><label>Nº da nota<input data-n="${i}" data-k3="nf" value="${esc(n.nf)}" maxlength="30"></label><label>Data<input type="date" data-n="${i}" data-k3="d" value="${esc(n.d)}"></label></div>` +
-        (n.aviso ? `<div class="warn">Atenção na leitura: ${esc(n.aviso)}</div>` : "");
+        (n.items.length ? "" : `<div class="warn">Nenhum item foi reconhecido. Tente outra foto, mais reta e iluminada, ou adicione os itens à mão.</div>`);
     if (n.dup) {
       h += `<div class="warn">Esta nota ${esc(n.dup)} e será ignorada.</div>`;
       return;
@@ -894,7 +978,7 @@ function vRev() {
       n.items
         .map(
           (x, j) =>
-            `<tr><td>${esc(x.desc)}</td>${
+            `<tr><td>${n.foto ? `<input data-i2="${i}.${j}" data-k2="desc" value="${esc(x.desc)}" maxlength="120" aria-label="Nome do item">` : esc(x.desc)}</td>${
               n.foto
                 ? `<td class="r"><input data-i2="${i}.${j}" data-k2="q" inputmode="decimal" value="${qi(x.q)}" aria-label="Quantidade de ${esc(x.desc)}"> ${esc(x.un)}</td><td class="r"><input data-i2="${i}.${j}" data-k2="v" inputmode="decimal" value="${mi(x.v)}" aria-label="Valor de ${esc(x.desc)}"></td>`
                 : `<td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td>`
@@ -903,7 +987,10 @@ function vRev() {
               .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td><td><span class="cx"><input data-i2="${i}.${j}" data-k2="c" inputmode="decimal" value="${x.c ? qi(x.c) : ""}" placeholder="ex.: 350" aria-label="Peso/volume de cada item">${cuSel(`data-i2="${i}.${j}" data-k2="cu" aria-label="Unidade do peso/volume"`, x.cu)}</span></td></tr>`
         )
         .join("") +
-      "</table></div>";
+      "</table></div>" +
+      (n.foto
+        ? `<p><button class="l" data-a="impadd" data-n="${i}">+ Adicionar item</button></p><details><summary class="mut">Ver o texto lido da foto</summary><pre class="ocr">${esc(n.txt)}</pre></details>`
+        : "");
   });
   return h + "<p><button data-a='impok'>Lançar notas no período</button> <button class='l' data-a='impcancel'>Cancelar</button></p>";
 }
@@ -912,6 +999,12 @@ function impSet(t) {
     x = imp[i].items[j];
   if (t.dataset.k2 === "pr") x.pr = t.value;
   else if (t.dataset.k2 === "q") x.q = num(t.value);
+  else if (t.dataset.k2 === "desc") {
+    // nome corrigido: refaz a chave e o vínculo com o produto pelo novo nome
+    const y = mkItem("", "", t.value.trim(), x.un, x.q, x.v, ativos());
+    Object.assign(x, { desc: y.desc, k: !x.k || x.k.startsWith("n_") ? y.k : x.k }, x.pr ? {} : { pr: y.pr, f: y.f, c: y.c, cu: y.cu });
+    render();
+  }
   else if (t.dataset.k2 === "v") x.v = num(t.value);
   else if (t.dataset.k2 === "c") x.c = num(t.value);
   else if (t.dataset.k2 === "cu") x.cu = t.value;
@@ -931,6 +1024,7 @@ async function commitImp() {
     price = {},
     mp = {},
     todo = imp.filter((n) => !n.erro && !n.dup);
+  todo.forEach((n) => (n.items = n.items.filter((x) => x.desc && x.k)));
   if (todo.some((n) => !n.d)) {
     alert("Informe a data de todas as notas.");
     return;
@@ -1163,6 +1257,10 @@ document.addEventListener("click", async (e) => {
       render();
     }
     if (a === "impok") await commitImp();
+    if (a === "impadd" && imp) {
+      imp[+t.dataset.n].items.push({ k: "", desc: "", un: "UN", q: 1, v: 0, pr: "", f: 1, c: 0, cu: "g" });
+      render();
+    }
     if (a === "delprod") {
       const id = t.dataset.id;
       if (emUso(id)) {
