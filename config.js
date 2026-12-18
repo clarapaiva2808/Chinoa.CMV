@@ -5,6 +5,6 @@
    é o login + a lista "equipe" do banco. NUNCA cole aqui a "secret key".
    ----------------------------------------------------------------- */
 window.CHINOA_CONFIG = {
-  supabaseUrl: "https://SEU-PROJETO.supabase.co",
-  supabaseKey: "sb_publishable_COLE_AQUI"
+  supabaseUrl: "https://xpevycjijoqzidkpyaug.supabase.co",
+  supabaseKey: "sb_publishable_bCf5RDa37AE7IRWvOUhITw_4iTvoIoK"
 };

@@ -88,6 +88,9 @@ revoke execute on function public.doc_set(text, jsonb, boolean) from public, ano
 revoke execute on function public.doc_update(text, jsonb)       from public, anon;
 grant  execute on function public.doc_set(text, jsonb, boolean) to authenticated;
 grant  execute on function public.doc_update(text, jsonb)       to authenticated;
+revoke execute on function public.na_equipe() from public, anon;
+grant  execute on function public.na_equipe() to authenticated;
+alter function public.jsonb_deep_merge(jsonb, jsonb) set search_path = public;
 
 -- 4) Atualização ao vivo: quando uma nutricionista grava, a tela das outras atualiza.
 do $$ begin
