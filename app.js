@@ -297,6 +297,8 @@ let prods = [];
 let pers = [];
 let maps = {};
 let imp = null;
+let impTab = ""; // aba onde as notas em conferência foram carregadas ("comp" = XML, "foto" = foto)
+let lendo = ""; // aviso enquanto a foto da nota é lida
 let eid = "";
 let pid = "";
 let tab = "prod";
@@ -520,6 +522,7 @@ function draw() {
     ["prod", "Produtos"],
     ["cont", "Contagens"],
     ["comp", "Compras"],
+    ["foto", "Foto da nota"],
     ["res", "Resultado do CMV"]
   ];
   let h =
@@ -690,6 +693,7 @@ function vPer() {
         .join("") +
       "</table></div><p class='mut'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
   }
+  if (tab === "foto") h += vFoto();
   if (tab === "comp") {
     h +=
       vImp() +
@@ -736,6 +740,31 @@ const tx = (el, t) => {
   const n = el.getElementsByTagName(t)[0];
   return n ? n.textContent.trim() : "";
 };
+// Liga um item da nota a um produto: pelo código do item deste fornecedor; senão, pelo nome do item
+// (cadastrado à mão ou de outro fornecedor). Usado pelo XML e pela foto da nota.
+function mkItem(cn, cod, desc, un, q, v, at) {
+  const k = cod && cn ? (cn + "_" + cod).replace(/[^A-Za-z0-9_-]/g, "") : mslug(desc),
+    nd = nrm(desc),
+    ok = (z) => z && (z.pr === "ign" || at.some((y) => y.id === z.pr)),
+    m = [maps[k], maps[mslug(desc)], ...Object.values(maps).filter((z) => z && z.desc && nrm(z.desc) === nd)].find(ok),
+    mp = m ? m.pr : "",
+    g = at.find((y) => nrm(y.nome) === nd || nrm(pn(y)) === nd),
+    pc = m && m.c ? { c: m.c, cu: m.cu } : lerCont(desc) || {};
+  return { k, desc, un, q, v, pr: mp || (g ? g.id : ""), f: mp && m.f ? m.f : 1, c: pc.c || 0, cu: pc.cu || "g" };
+}
+// EXCLUSÕES 4: procura a nota em todos os períodos do estabelecimento e nos arquivos da mesma seleção.
+// Sem chave de acesso (foto ilegível), compara número da nota + fornecedor.
+function dupNota(ch, nf, fo, lote) {
+  const id = ch || (nf && fo ? "nf:" + nf + ":" + nrm(fo) : "");
+  const onde = ch
+    ? pers.find((q) => compras(q).some((c) => c.ch === ch))
+    : id
+      ? pers.find((q) => compras(q).some((c) => c.nf && String(c.nf).replace(/^0+/, "") === String(nf).replace(/^0+/, "") && nrm(c.fo) === nrm(fo)))
+      : null;
+  const r = onde ? "já foi lançada no período de " + dt(onde.inicio) + " a " + dt(onde.fim) : id && lote.has(id) ? "está repetida nos arquivos selecionados" : "";
+  if (id) lote.add(id);
+  return r;
+}
 async function readXml(files) {
   const out = [],
     lote = new Set(),
@@ -748,23 +777,10 @@ async function readXml(files) {
       const em = inf.getElementsByTagName("emit")[0],
         ch = (inf.getAttribute("Id") || "").replace(/^NFe/, ""),
         cn = tx(em, "CNPJ");
-      // EXCLUSÕES 4: procura a nota em todos os períodos do estabelecimento e nos arquivos da mesma seleção.
-      const onde = ch ? pers.find((q) => compras(q).some((c) => c.ch === ch)) : null;
-      const dup = onde ? "já foi lançada no período de " + dt(onde.inicio) + " a " + dt(onde.fim) : ch && lote.has(ch) ? "está repetida nos arquivos selecionados" : "";
-      if (ch) lote.add(ch);
+      const dup = dupNota(ch, "", "", lote);
       const items = [...inf.getElementsByTagName("det")].map((d) => {
-        const p = d.getElementsByTagName("prod")[0],
-          cod = tx(p, "cProd"),
-          desc = tx(p, "xProd"),
-          k = (cn + "_" + cod).replace(/[^A-Za-z0-9_-]/g, "");
-        // vínculo: pelo código do item deste fornecedor; senão, pelo nome do item (cadastrado à mão ou de outro fornecedor)
-        const nd = nrm(desc),
-          ok = (z) => z && (z.pr === "ign" || at.some((y) => y.id === z.pr)),
-          m = [maps[k], maps[mslug(desc)], ...Object.values(maps).filter((z) => z && z.desc && nrm(z.desc) === nd)].find(ok),
-          mp = m ? m.pr : "",
-          g = at.find((y) => nrm(y.nome) === nd || nrm(pn(y)) === nd),
-          pc = m && m.c ? { c: m.c, cu: m.cu } : lerCont(desc) || {};
-        return { k, desc, un: tx(p, "uCom"), q: xnum(tx(p, "qCom")), v: Math.max(0, xnum(tx(p, "vProd")) - xnum(tx(p, "vDesc"))), pr: mp || (g ? g.id : ""), f: mp && m.f ? m.f : 1, c: pc.c || 0, cu: pc.cu || "g" };
+        const p = d.getElementsByTagName("prod")[0];
+        return mkItem(cn, tx(p, "cProd"), tx(p, "xProd"), tx(p, "uCom"), xnum(tx(p, "qCom")), Math.max(0, xnum(tx(p, "vProd")) - xnum(tx(p, "vDesc"))), at);
       });
       out.push({ nm: f.name, nf: tx(inf, "nNF"), d: (tx(inf, "dhEmi") || tx(inf, "dEmi")).slice(0, 10), fo: tx(em, "xNome"), ch, dup, items });
     } catch (e) {
@@ -772,18 +788,103 @@ async function readXml(files) {
     }
   }
   imp = out;
+  impTab = "comp";
   render();
 }
-function vImp() {
+
+// FOTO DA NOTA: a foto é reduzida no navegador e enviada à função "ler-nota" do Supabase,
+// que usa o Claude para ler os itens. O resultado entra na mesma conferência do XML.
+const FOTO_MAX = 6;
+const lerArq = (f) =>
+  new Promise((ok, erro) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1]);
+    r.onerror = () => erro(r.error);
+    r.readAsDataURL(f);
+  });
+async function prepFoto(f) {
+  if (f.type === "application/pdf") return { tipo: f.type, dados: await lerArq(f) };
+  // Reduz para no máximo 2400 px no lado maior, em JPEG: letras da nota continuam legíveis e o envio fica leve.
+  const img = await createImageBitmap(f).catch(() => null);
+  if (!img) throw new Error(f.name + " não é uma imagem que o navegador consiga abrir (use JPG ou PNG).");
+  const s = Math.min(1, 2400 / Math.max(img.width, img.height)),
+    cv = document.createElement("canvas");
+  cv.width = Math.round(img.width * s);
+  cv.height = Math.round(img.height * s);
+  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  return { tipo: "image/jpeg", dados: cv.toDataURL("image/jpeg", 0.85).split(",")[1] };
+}
+async function readFoto(files) {
+  files = [...files];
+  if (!files.length) return;
+  if (!window.chinoaLerNota) {
+    alert("A leitura de fotos funciona só no site online (com login).");
+    return;
+  }
+  if (files.length > FOTO_MAX) {
+    alert(`Envie no máximo ${FOTO_MAX} fotos por vez.`);
+    return;
+  }
+  lendo = files.length > 1 ? `Lendo ${files.length} fotos… pode levar até um minuto.` : "Lendo a foto… pode levar até um minuto.";
+  imp = null;
+  render();
+  try {
+    const arquivos = [];
+    for (const f of files) arquivos.push(await prepFoto(f));
+    const r = await window.chinoaLerNota(arquivos),
+      lote = new Set(),
+      at = ativos(),
+      nm = files.map((f) => f.name).join(", ");
+    imp = (r.notas || []).map((n) => {
+      const ch = /^\d{44}$/.test(n.chave || "") ? n.chave : "",
+        cn = String(n.cnpj || "").replace(/\D/g, ""),
+        nf = String(n.numero || "").replace(/^0+/, ""),
+        d = /^\d{4}-\d{2}-\d{2}$/.test(n.data || "") ? n.data : "";
+      return {
+        nm,
+        foto: true,
+        nf,
+        d,
+        fo: n.fornecedor || "",
+        ch,
+        aviso: n.aviso || "",
+        dup: dupNota(ch, nf, n.fornecedor, lote),
+        items: (n.itens || []).filter((x) => x.descricao).map((x) => mkItem(cn, String(x.codigo || "").trim(), x.descricao.trim(), x.unidade || "", +x.quantidade || 0, +x.valor_total || 0, at))
+      };
+    });
+    if (!imp.length) imp = [{ nm, erro: true, items: [] }];
+    impTab = "foto";
+  } catch (err) {
+    alert("Não foi possível ler a nota: " + (err.message || err));
+  }
+  lendo = "";
+  render();
+}
+function vFoto() {
   let h =
-    "<h3>Importar notas fiscais (XML)</h3><p class='mut'>Selecione um ou mais arquivos XML de NF-e. Você confere a correspondência dos itens antes de lançar. O que você confirmar fica salvo para as próximas notas. Nomes da nota cadastrados nos detalhes de cada produto (aba Produtos) já vêm ligados. O peso/volume é lido do nome do item quando aparece (ex.: 350G); confira.</p><input type='file' id='xml' accept='.xml,text/xml,application/xml' multiple aria-label='Arquivos XML'>";
+    "<h3>Cadastrar compras pela foto da nota</h3><p class='mut'>Tire uma foto da nota fiscal (ou escolha fotos e PDFs já salvos). A nota inteira precisa aparecer, reta e bem iluminada. Uma nota longa pode ir em várias fotos de uma vez. Os itens lidos aparecem abaixo para você conferir antes de lançar: corrija quantidade e valor se algo saiu errado e escolha o produto do estoque de cada item, ou Criar produto novo para cadastrá-lo. O que você confirmar fica salvo para as próximas notas, como no XML.</p>" +
+    `<p><label class='bt'>Tirar foto<input type='file' id='foto' accept='image/*' capture='environment' hidden></label> <label class='bt l'>Escolher fotos ou PDF<input type='file' id='foto2' accept='image/*,application/pdf' multiple hidden></label></p>`;
+  if (lendo) return h + `<div class="warn">${esc(lendo)}</div>`;
+  return h + (impTab === "foto" ? vRev() : "");
+}
+function vImp() {
+  const h =
+    "<h3>Importar notas fiscais (XML)</h3><p class='mut'>Selecione um ou mais arquivos XML de NF-e. Você confere a correspondência dos itens antes de lançar. O que você confirmar fica salvo para as próximas notas. Nomes da nota cadastrados nos detalhes de cada produto (aba Produtos) já vêm ligados. O peso/volume é lido do nome do item quando aparece (ex.: 350G); confira. Sem o XML, use a aba Foto da nota.</p><input type='file' id='xml' accept='.xml,text/xml,application/xml' multiple aria-label='Arquivos XML'>";
+  return h + (impTab === "comp" ? vRev() : "");
+}
+// Conferência das notas carregadas (XML ou foto) antes de lançar
+function vRev() {
+  let h = "";
   if (!imp) return h;
   imp.forEach((n, i) => {
     if (n.erro) {
-      h += `<div class="warn">${esc(n.nm)}: não é um XML de NF-e válido.</div>`;
+      h += n.foto ? `<div class="warn">Não foi encontrada nenhuma nota fiscal legível nas fotos. Tente outra foto, com a nota inteira e bem iluminada.</div>` : `<div class="warn">${esc(n.nm)}: não é um XML de NF-e válido.</div>`;
       return;
     }
-    h += `<h3>Nota ${esc(n.nf)} · ${esc(n.fo)} · ${dt(n.d)}</h3>`;
+    h += `<h3>Nota ${esc(n.nf || "sem número")} · ${esc(n.fo || "fornecedor não lido")} · ${n.d ? dt(n.d) : "sem data"}</h3>`;
+    if (n.foto)
+      h += `<div class='g'><label>Fornecedor<input data-n="${i}" data-k3="fo" value="${esc(n.fo)}" maxlength="80"></label><label>Nº da nota<input data-n="${i}" data-k3="nf" value="${esc(n.nf)}" maxlength="30"></label><label>Data<input type="date" data-n="${i}" data-k3="d" value="${esc(n.d)}"></label></div>` +
+        (n.aviso ? `<div class="warn">Atenção na leitura: ${esc(n.aviso)}</div>` : "");
     if (n.dup) {
       h += `<div class="warn">Esta nota ${esc(n.dup)} e será ignorada.</div>`;
       return;
@@ -793,7 +894,11 @@ function vImp() {
       n.items
         .map(
           (x, j) =>
-            `<tr><td>${esc(x.desc)}</td><td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td><td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
+            `<tr><td>${esc(x.desc)}</td>${
+              n.foto
+                ? `<td class="r"><input data-i2="${i}.${j}" data-k2="q" inputmode="decimal" value="${qi(x.q)}" aria-label="Quantidade de ${esc(x.desc)}"> ${esc(x.un)}</td><td class="r"><input data-i2="${i}.${j}" data-k2="v" inputmode="decimal" value="${mi(x.v)}" aria-label="Valor de ${esc(x.desc)}"></td>`
+                : `<td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td>`
+            }<td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
               .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(pn(y))} (${esc(y.un)})</option>`)
               .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td><td><span class="cx"><input data-i2="${i}.${j}" data-k2="c" inputmode="decimal" value="${x.c ? qi(x.c) : ""}" placeholder="ex.: 350" aria-label="Peso/volume de cada item">${cuSel(`data-i2="${i}.${j}" data-k2="cu" aria-label="Unidade do peso/volume"`, x.cu)}</span></td></tr>`
         )
@@ -806,6 +911,8 @@ function impSet(t) {
   const [i, j] = t.dataset.i2.split(".").map(Number),
     x = imp[i].items[j];
   if (t.dataset.k2 === "pr") x.pr = t.value;
+  else if (t.dataset.k2 === "q") x.q = num(t.value);
+  else if (t.dataset.k2 === "v") x.v = num(t.value);
   else if (t.dataset.k2 === "c") x.c = num(t.value);
   else if (t.dataset.k2 === "cu") x.cu = t.value;
   else x.f = num(t.value) || 1;
@@ -824,6 +931,10 @@ async function commitImp() {
     price = {},
     mp = {},
     todo = imp.filter((n) => !n.erro && !n.dup);
+  if (todo.some((n) => !n.d)) {
+    alert("Informe a data de todas as notas.");
+    return;
+  }
   if (todo.some((n) => n.items.some((x) => !x.pr))) {
     alert("Escolha um produto, ou Ignorar item, para todos os itens.");
     return;
@@ -1180,6 +1291,16 @@ document.addEventListener("change", async (e) => {
   if (t.id === "xml") {
     await readXml(t.files);
     t.value = "";
+    return;
+  }
+  if (t.id === "foto" || t.id === "foto2") {
+    const fs = [...t.files];
+    t.value = "";
+    await readFoto(fs);
+    return;
+  }
+  if (t.dataset.k3 && imp) {
+    imp[+t.dataset.n][t.dataset.k3] = t.dataset.k3 === "d" ? t.value : t.value.trim();
     return;
   }
   if (t.dataset.i2 !== undefined) {

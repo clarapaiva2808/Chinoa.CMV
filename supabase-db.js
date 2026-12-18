@@ -243,6 +243,18 @@
       }
     };
 
+    // Leitura de foto da nota: chama a Edge Function "ler-nota" com o login atual.
+    window.chinoaLerNota = async (arquivos) => {
+      const { data, error } = await sb.functions.invoke("ler-nota", { body: { arquivos } });
+      if (error) {
+        let msg = error.message;
+        try { const j = await error.context.json(); if (j && j.erro) msg = j.erro; } catch (e) {}
+        throw new Error(msg);
+      }
+      if (data && data.erro) throw new Error(data.erro);
+      return data;
+    };
+
     window.claude = {
       async use(name) {
         if (name === "db") return db;

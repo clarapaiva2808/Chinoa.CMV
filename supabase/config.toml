@@ -1,0 +1,3 @@
+# A função confere o login e a lista "equipe" por conta própria (na_equipe()).
+[functions.ler-nota]
+verify_jwt = false

@@ -84,6 +84,16 @@ Necessário para o link de "Esqueci minha senha" voltar ao site certo.
 1. No Supabase: **Authentication → URL Configuration**.
 2. Em **Site URL**, cole o endereço da Vercel (ex.: `https://chinoa-cmv.vercel.app`) e salve.
 
+## Passo 7. Ligar a leitura de foto da nota (aba "Foto da nota")
+
+A aba "Foto da nota" manda a foto para a função `ler-nota` do Supabase, que usa o Claude para ler os itens. Cada leitura custa alguns centavos de dólar na conta da Anthropic.
+
+1. Crie uma chave de API em **platform.claude.com → API Keys → Create Key** (precisa de crédito na conta: **Billing**). Copie a chave, que começa com `sk-ant-`.
+2. No Supabase: **Edge Functions → Secrets → Add new secret**. Nome: `ANTHROPIC_API_KEY`. Valor: a chave copiada. Salve.
+3. Publique a função, se ainda não estiver em **Edge Functions**: **Deploy a new function → Via Editor**, nome `ler-nota`, cole o conteúdo de `supabase/functions/ler-nota/index.ts`, e em **Settings** da função desligue **Verify JWT** (a função já confere o login e a lista `equipe` sozinha).
+
+A chave nunca vai para o site nem para o GitHub: fica só no Supabase. Nunca cole a chave no `config.js`.
+
 ## Pronto. Para testar
 
 1. Abra o endereço da Vercel e entre com o seu e-mail e senha.

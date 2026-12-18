@@ -141,6 +141,28 @@ button {
   cursor: pointer;
 }
 
+label.bt {
+  display: inline-block;
+  font: 400 0.95rem var(--sans);
+  background: var(--wine);
+  color: var(--on);
+  border-radius: 2px;
+  padding: 0.55rem 1rem;
+  cursor: pointer;
+  margin: 0 0.4rem 0.4rem 0;
+}
+
+label.bt.l {
+  background: none;
+  color: var(--wine);
+  box-shadow: inset 0 0 0 1px var(--wine);
+}
+
+td.r input {
+  width: 6.5rem;
+  text-align: right;
+}
+
 button.l {
   background: none;
   color: var(--muted);
@@ -171,7 +193,8 @@ nav.t button[aria-current="true"] {
   font-weight: 500;
 }
 
-form.g {
+form.g,
+div.g {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 0.6rem;
@@ -181,7 +204,8 @@ form.g {
   margin: 0.8rem 0;
 }
 
-form.g label {
+form.g label,
+div.g label {
   display: grid;
   gap: 0.2rem;
   font-size: 0.85rem;
