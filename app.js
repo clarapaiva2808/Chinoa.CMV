@@ -198,6 +198,41 @@ const $ = (s) => document.querySelector(s);
 
 // nome do produto com a marca
 const pn = (x) => (x.nome || "") + (x.marca ? " · " + x.marca : "");
+
+// PREÇO POR QUILO: peso/volume de cada item da nota (350 g, 1 kg, 900 ml...), convertido para kg ou L,
+// para comparar itens de tamanhos diferentes do mesmo produto.
+const UNC = { g: ["kg", 0.001], kg: ["kg", 1], ml: ["L", 0.001], l: ["L", 1] };
+const CUS = [["g", "g"], ["kg", "kg"], ["ml", "ml"], ["l", "L"]];
+const cuSel = (attrs, v) =>
+  `<select ${attrs}>${CUS.map(([k, t]) => `<option value="${k}"${k === (v || "g") ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+// Lê o tamanho escrito no nome do item da nota, ex.: "MAIONESE 350G", "OLEO 900ML", "FARINHA 1KG"
+const lerCont = (s) => {
+  const m = String(s || "").match(/(\d+(?:[.,]\d+)?)\s*(kg|grs|gr|g|ml|lts|lt|litros|litro|l)(?![a-z])/i);
+  if (!m) return null;
+  const u = m[2].toLowerCase();
+  return { c: parseFloat(m[1].replace(",", ".")), cu: u === "kg" ? "kg" : u[0] === "g" ? "g" : u === "ml" ? "ml" : "l" };
+};
+// Produto cuja própria unidade de estoque já é peso/volume (kg, g, L, ml)
+const unBase = (un) => {
+  const n = nrm(un);
+  return n === "kg" || n.startsWith("quilo") ? UNC.kg : n === "g" || n.startsWith("grama") ? UNC.g : n === "l" || n.startsWith("litro") ? UNC.l : n === "ml" ? UNC.ml : null;
+};
+// Total em kg ou L de uma compra: quantidade de itens na nota × peso/volume de cada item
+const qBase = (q, c, cu) => {
+  const u = UNC[cu];
+  return u && c > 0 && q > 0 ? { qb: q * c * u[1], mb: u[0] } : {};
+};
+// Preço por kg (ou L) de uma compra, ou null se não houver peso/volume
+const pBase = (c) => {
+  if (c.qb > 0) return { v: c.v / c.qb, m: c.mb };
+  const pr = prods.find((y) => y.id === c.pr),
+    u = pr && unBase(pr.un);
+  return u && c.qe > 0 ? { v: c.v / (c.qe * u[1]), m: u[0] } : null;
+};
+const fBase = (b) => (b ? brl(b.v) + "/" + b.m : "—");
+const fCont = (c, cu) => (c ? qf(c) + " " + (cu === "l" ? "L" : cu || "g") : "—");
+// Vínculo cadastrado à mão: chave pelo nome do item da nota (vale para qualquer fornecedor)
+const mslug = (s) => "n_" + nrm(s).replace(/ /g, "-").slice(0, 90);
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -265,6 +300,7 @@ let imp = null;
 let eid = "";
 let pid = "";
 let tab = "prod";
+let pv = ""; // produto aberto nos detalhes
 let unsubs = [];
 let ready = false;
 
@@ -364,6 +400,7 @@ function sub() {
   pid = "";
   maps = {};
   imp = null;
+  pv = "";
   if (!eid) {
     render();
     return;
@@ -372,6 +409,7 @@ function sub() {
     db.collection("est/" + eid + "/mapas").onSnapshot((s) => {
       maps = {};
       s.docs.forEach((d) => (maps[d.id] = d.data()));
+      render(true);
     })
   );
   const b = "est/" + eid;
@@ -525,12 +563,98 @@ function vProd() {
     at
       .map(
         (p) =>
-          `<tr><td>${esc(p.nome)}</td><td><input data-c="marca" data-id="${esc(p.id)}" maxlength="60" value="${esc(p.marca)}" aria-label="Marca de ${esc(p.nome)}"></td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
+          `<tr><td>${esc(p.nome)}</td><td><input data-c="marca" data-id="${esc(p.id)}" maxlength="60" value="${esc(p.marca)}" aria-label="Marca de ${esc(p.nome)}"></td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="pver" data-id="${p.id === pv ? "" : esc(p.id)}">${p.id === pv ? "Fechar" : "Nomes na nota e preços"}</button> <button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
       )
       .join("") +
     "</table></div>" +
+    (pv ? vDet(pv) : "") +
     fim
   );
+}
+
+// DETALHES DO PRODUTO: nomes da nota fiscal vinculados a ele e comparação de preço entre itens/fornecedores.
+function vDet(id) {
+  const x = prods.find((y) => y.id === id);
+  if (!x) return "";
+  let h = `<section class="det" id="det"><h3>${esc(pn(x))} <button class="l" data-a="pver" data-id="">Fechar</button></h3>`;
+  // um nome por linha, mesmo que venha de vários fornecedores
+  const vg = {};
+  Object.entries(maps).forEach(([k, m]) => {
+    if (!m || m.pr !== id) return;
+    const g = (vg[m.desc ? nrm(m.desc) : k] = vg[m.desc ? nrm(m.desc) : k] || { ks: [], fos: [], m });
+    g.ks.push(k);
+    if (m.man) g.man = true;
+    else if (m.fo && !g.fos.includes(m.fo)) g.fos.push(m.fo);
+    if (m.man || (!g.m.c && m.c)) g.m = m;
+  });
+  const vs = Object.values(vg).sort((a, c) => (a.m.desc || "").localeCompare(c.m.desc || "", "pt-BR"));
+  h +=
+    "<h4>Nomes na nota fiscal</h4><p class='mut'>Quando uma nota trouxer um destes nomes, o item já vem ligado a este produto. Itens de notas já confirmadas entram aqui sozinhos. Você também pode cadastrar antes, por exemplo o nome técnico da embalagem.</p>";
+  h += vs.length
+    ? "<div class='sc'><table><tr><th>Nome na nota</th><th>Fornecedor</th><th class='r'>Unid. de estoque por item</th><th class='r'>Peso/volume de cada item</th><th></th></tr>" +
+      vs
+        .map(
+          ({ ks, fos, man, m }) =>
+            `<tr><td>${m.desc ? esc(m.desc) : "<span class='mut'>Código " + esc(ks[0].split("_").pop()) + " (o nome aparece na próxima nota)</span>"}</td><td>${man ? "<span class='mut'>Qualquer</span>" : esc(fos.join(", "))}</td><td class="r">${qf(m.f || 1)}</td><td class="r">${fCont(m.c, m.cu)}</td><td><button class="l" data-a="delvinc" data-id="${esc(ks.join(","))}">Remover</button></td></tr>`
+        )
+        .join("") +
+      "</table></div>"
+    : "<p class='mut'>Nenhum nome vinculado ainda.</p>";
+  h +=
+    `<form class="g" data-f="vinc"><label>Nome como vem na nota<input name="nome" required maxlength="120" placeholder="ex.: BP P9"></label><label>Unidades de estoque em cada item<input name="f" inputmode="decimal" value="1"></label><label>Peso/volume de cada item<span class="cx"><input name="c" inputmode="decimal" placeholder="ex.: 350">${cuSel('name="cu" aria-label="Unidade do peso/volume"')}</span></label><button>Vincular</button></form>`;
+
+  // histórico de compras em todos os períodos, agrupado por item da nota + fornecedor
+  const hs = [];
+  pers.forEach((q) => compras(q).forEach((c) => c.pr === id && c.qe > 0 && hs.push(c)));
+  hs.sort((a, c) => (c.d || "").localeCompare(a.d || "") || (c.ts || 0) - (a.ts || 0));
+  h += "<h4>Comparação de preços</h4>";
+  if (!hs.length) return h + "<p class='mut'>Nenhuma compra deste produto ainda.</p></section>";
+  const gs = {};
+  hs.forEach((c) => {
+    const k = nrm(c.it) + "|" + nrm(c.fo),
+      g = (gs[k] = gs[k] || { it: c.it, fo: c.fo, n: 0, ini: c.d, fim: c.d, ult: c, v: 0, qe: 0, bv: 0, bq: 0, m: "" }),
+      b = pBase(c);
+    g.n++;
+    if ((c.d || "") < (g.ini || "")) g.ini = c.d;
+    g.v += c.v;
+    g.qe += c.qe;
+    if (b) {
+      g.bv += c.v;
+      g.bq += c.v / b.v;
+      g.m = b.m;
+    }
+  });
+  const gl = Object.values(gs).map((g) => ({ ...g, u: g.ult.v / g.ult.qe, b: pBase(g.ult) }));
+  // compara pelo preço por kg/L quando todos os grupos têm peso/volume na mesma medida; senão, pelo preço por unidade de estoque
+  const porB = gl.every((g) => g.b && g.b.m === gl[0].b.m),
+    val = (g) => (porB ? g.b.v : g.u),
+    min = Math.min(...gl.map(val));
+  gl.sort((a, c) => val(a) - val(c));
+  if (gl.length > 1)
+    h += `<p class="mut">Comparando pelo último preço ${porB ? "por " + gl[0].b.m : "por " + esc(x.un) + " (informe o peso/volume dos itens para comparar por quilo)"}. O mais barato está em verde.</p>`;
+  h +=
+    `<div class='sc'><table><tr><th>Item da nota</th><th>Fornecedor</th><th>Comprado de</th><th class='r'>Compras</th><th class='r'>Último preço por ${esc(x.un)}</th><th class='r'>Último preço por kg/L</th><th class='r'>Média por kg/L</th><th class='r'>Diferença</th></tr>` +
+    gl
+      .map((g) => {
+        const d = min > 0 ? (val(g) / min - 1) * 100 : 0,
+          bar = gl.length > 1 && Math.abs(val(g) - min) < 0.00001;
+        return `<tr${bar ? " class='ok'" : ""}><td>${g.it ? esc(g.it) : "<span class='mut'>(sem nome do item)</span>"}</td><td>${esc(g.fo || "")}</td><td>${g.ini === g.fim ? dt(g.fim) : dt(g.ini) + " a " + dt(g.fim)}</td><td class="r">${g.n}</td><td class="r">${brl(g.u)}</td><td class="r">${fBase(g.b)}</td><td class="r">${g.bq ? fBase({ v: g.bv / g.bq, m: g.m }) : "—"}</td><td class="r">${gl.length < 2 ? "" : bar ? "mais barato" : "+" + d.toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%"}</td></tr>`;
+      })
+      .join("") +
+    "</table></div>";
+  h +=
+    `<h4>Compras</h4><div class='sc'><table><tr><th>Data</th><th>Item da nota</th><th>Fornecedor</th><th>Nota</th><th class='r'>Qtd. (${esc(x.un)})</th><th class='r'>Valor</th><th class='r'>Preço por ${esc(x.un)}</th><th class='r'>Preço por kg/L</th></tr>` +
+    hs
+      .slice(0, 50)
+      .map(
+        (c) =>
+          `<tr><td>${dt(c.d)}</td><td>${esc(c.it || "")}</td><td>${esc(c.fo || "")}</td><td>${esc(c.nf || "")}</td><td class="r">${qf(c.qe)}</td><td class="r">${brl(c.v)}</td><td class="r">${brl(c.v / c.qe)}</td><td class="r">${fBase(pBase(c))}</td></tr>`
+      )
+      .join("") +
+    "</table></div>" +
+    (hs.length > 50 ? "<p class='mut'>Mostrando as 50 compras mais recentes.</p>" : "") +
+    "<p class='mut'>Compras lançadas antes desta atualização não têm o nome do item nem o peso/volume. Se a unidade de estoque do produto já for kg, g, L ou ml, o preço por quilo/litro sai dela.</p></section>";
+  return h;
 }
 
 function vPer() {
@@ -573,16 +697,16 @@ function vPer() {
       ativos()
         .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(x.un)})</option>`)
         .join("") +
-      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque.</p>";
+      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Item como vem na nota<input name='it' maxlength='120'></label><label>Peso/volume de cada item<span class='cx'><input name='c' inputmode='decimal' placeholder='ex.: 350'>" + cuSel("name='cu' aria-label='Unidade do peso/volume'") + "</span></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque. O peso/volume de cada item (ex.: maionese de 350 g) serve para comparar o preço por quilo entre tamanhos e marcas.</p>";
     const c = compras(p);
     h +=
       c.length
-        ? "<div class='sc'><table><tr><th>Data</th><th>Produto</th><th>Fornecedor</th><th>Nota</th><th class='r'>Qtd. estoque</th><th class='r'>Valor</th><th></th></tr>" +
+        ? "<div class='sc'><table><tr><th>Data</th><th>Produto</th><th>Fornecedor</th><th>Nota</th><th class='r'>Qtd. estoque</th><th class='r'>Valor</th><th class='r'>Preço por kg/L</th><th></th></tr>" +
           c
             .map((x) => {
               const pr = prods.find((y) => y.id === x.pr),
                 ref = x._id != null ? `data-id="${esc(x._id)}"` : `data-i="${x._leg}"`;
-              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pn(pr) : "(removido)")}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
+              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pn(pr) : "(removido)")}${x.it ? "<br><small class='mut'>" + esc(x.it) + "</small>" : ""}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td class="r">${fBase(pBase(x))}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
             })
             .join("") +
           "</table></div>"
@@ -633,10 +757,14 @@ async function readXml(files) {
           cod = tx(p, "cProd"),
           desc = tx(p, "xProd"),
           k = (cn + "_" + cod).replace(/[^A-Za-z0-9_-]/g, "");
-        const m = maps[k],
-          mp = m && (m.pr === "ign" || at.some((y) => y.id === m.pr)) ? m.pr : "",
-          g = at.find((y) => nrm(y.nome) === nrm(desc));
-        return { k, desc, un: tx(p, "uCom"), q: xnum(tx(p, "qCom")), v: Math.max(0, xnum(tx(p, "vProd")) - xnum(tx(p, "vDesc"))), pr: mp || (g ? g.id : ""), f: mp && m.f ? m.f : 1 };
+        // vínculo: pelo código do item deste fornecedor; senão, pelo nome do item (cadastrado à mão ou de outro fornecedor)
+        const nd = nrm(desc),
+          ok = (z) => z && (z.pr === "ign" || at.some((y) => y.id === z.pr)),
+          m = [maps[k], maps[mslug(desc)], ...Object.values(maps).filter((z) => z && z.desc && nrm(z.desc) === nd)].find(ok),
+          mp = m ? m.pr : "",
+          g = at.find((y) => nrm(y.nome) === nd || nrm(pn(y)) === nd),
+          pc = m && m.c ? { c: m.c, cu: m.cu } : lerCont(desc) || {};
+        return { k, desc, un: tx(p, "uCom"), q: xnum(tx(p, "qCom")), v: Math.max(0, xnum(tx(p, "vProd")) - xnum(tx(p, "vDesc"))), pr: mp || (g ? g.id : ""), f: mp && m.f ? m.f : 1, c: pc.c || 0, cu: pc.cu || "g" };
       });
       out.push({ nm: f.name, nf: tx(inf, "nNF"), d: (tx(inf, "dhEmi") || tx(inf, "dEmi")).slice(0, 10), fo: tx(em, "xNome"), ch, dup, items });
     } catch (e) {
@@ -648,7 +776,7 @@ async function readXml(files) {
 }
 function vImp() {
   let h =
-    "<h3>Importar notas fiscais (XML)</h3><p class='mut'>Selecione um ou mais arquivos XML de NF-e. Você confere a correspondência dos itens antes de lançar. O que você confirmar fica salvo para as próximas notas do mesmo fornecedor.</p><input type='file' id='xml' accept='.xml,text/xml,application/xml' multiple aria-label='Arquivos XML'>";
+    "<h3>Importar notas fiscais (XML)</h3><p class='mut'>Selecione um ou mais arquivos XML de NF-e. Você confere a correspondência dos itens antes de lançar. O que você confirmar fica salvo para as próximas notas. Nomes da nota cadastrados nos detalhes de cada produto (aba Produtos) já vêm ligados. O peso/volume é lido do nome do item quando aparece (ex.: 350G); confira.</p><input type='file' id='xml' accept='.xml,text/xml,application/xml' multiple aria-label='Arquivos XML'>";
   if (!imp) return h;
   imp.forEach((n, i) => {
     if (n.erro) {
@@ -661,13 +789,13 @@ function vImp() {
       return;
     }
     h +=
-      "<div class='sc'><table><tr><th>Item da nota</th><th class='r'>Qtd.</th><th class='r'>Valor</th><th>Produto do estoque</th><th>Unidades de estoque por item</th></tr>" +
+      "<div class='sc'><table><tr><th>Item da nota</th><th class='r'>Qtd.</th><th class='r'>Valor</th><th>Produto do estoque</th><th>Unidades de estoque por item</th><th>Peso/volume de cada item</th></tr>" +
       n.items
         .map(
           (x, j) =>
             `<tr><td>${esc(x.desc)}</td><td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td><td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
               .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(pn(y))} (${esc(y.un)})</option>`)
-              .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td></tr>`
+              .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td><td><span class="cx"><input data-i2="${i}.${j}" data-k2="c" inputmode="decimal" value="${x.c ? qi(x.c) : ""}" placeholder="ex.: 350" aria-label="Peso/volume de cada item">${cuSel(`data-i2="${i}.${j}" data-k2="cu" aria-label="Unidade do peso/volume"`, x.cu)}</span></td></tr>`
         )
         .join("") +
       "</table></div>";
@@ -678,6 +806,8 @@ function impSet(t) {
   const [i, j] = t.dataset.i2.split(".").map(Number),
     x = imp[i].items[j];
   if (t.dataset.k2 === "pr") x.pr = t.value;
+  else if (t.dataset.k2 === "c") x.c = num(t.value);
+  else if (t.dataset.k2 === "cu") x.cu = t.value;
   else x.f = num(t.value) || 1;
 }
 // Atualiza o valor unitário do produto só se a compra não for mais antiga que a última já registrada.
@@ -702,7 +832,7 @@ async function commitImp() {
     for (const n of todo)
       for (const x of n.items) {
         if (x.pr === "ign") {
-          mp[x.k] = { pr: "ign", f: 1 };
+          mp[x.k] = { pr: "ign", f: 1, desc: x.desc, fo: n.fo };
           continue;
         }
         let id = x.pr;
@@ -714,9 +844,9 @@ async function commitImp() {
         const qe = x.q * (x.f || 1),
           v = x.v;
         if (qe <= 0 || v <= 0) continue;
-        const nc = { pr: id, qe, v, fo: n.fo, nf: n.nf, d: n.d, ch: n.ch, ts: Date.now() };
+        const nc = { pr: id, qe, v, fo: n.fo, nf: n.nf, d: n.d, ch: n.ch, ts: Date.now(), it: x.desc, ...qBase(x.q, x.c, x.cu) };
         add.push(nc);
-        mp[x.k] = { pr: id, f: x.f || 1 };
+        mp[x.k] = { pr: id, f: x.f || 1, desc: x.desc, fo: n.fo, c: x.c || 0, cu: x.cu || "g" };
         // EXCLUSÕES 3: várias linhas do mesmo produto na mesma nota viram média ponderada (total ÷ quantidade).
         // Entre notas diferentes do lote, vale a de data mais recente.
         const nk = todo.indexOf(n),
@@ -886,6 +1016,20 @@ document.addEventListener("click", async (e) => {
       await delEst();
       return;
     }
+    if (a === "pver") {
+      pv = t.dataset.id || "";
+      render();
+      const el = pv && document.getElementById("det");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (a === "delvinc") {
+      const ks = t.dataset.id.split(","),
+        m = maps[ks[0]];
+      if (m && confirm(`Remover o vínculo de "${m.desc || "código " + ks[0]}"? As compras já lançadas não mudam.`))
+        for (const k of ks) await db.doc(b + "/mapas/" + k).delete();
+      return;
+    }
     if (a === "expper") await expPer(p);
     if (a === "expall") await expAll();
     if (a === "carry") {
@@ -962,6 +1106,20 @@ document.addEventListener("submit", async (e) => {
       sub();
     }
     if (f === "prod") await db.collection(b + "/produtos").add({ nome: d.nome.trim(), marca: (d.marca || "").trim(), un: d.un.trim(), preco: num(d.preco) });
+    if (f === "vinc") {
+      const nm = (d.nome || "").trim(),
+        nd = nrm(nm),
+        x = { pr: pv, f: num(d.f) || 1, c: num(d.c), cu: d.cu || "g" };
+      if (!nm || !nd || !pv) return;
+      // o mesmo nome já ligado a outro produto (por nota anterior ou à mão) passa para este
+      const outros = Object.entries(maps).filter(([k, m]) => m && m.pr !== pv && (k === mslug(nm) || (m.desc && nrm(m.desc) === nd)));
+      if (outros.length) {
+        const o = prods.find((y) => y.id === outros[0][1].pr);
+        if (!confirm(`"${nm}" já está ligado a ${outros[0][1].pr === "ign" ? "Ignorar item" : o ? pn(o) : "outro produto"}. Ligar a este produto? As compras já lançadas não mudam.`)) return;
+        for (const [k] of outros) if (k !== mslug(nm)) await db.doc(b + "/mapas/" + k).update(x);
+      }
+      await db.doc(b + "/mapas/" + mslug(nm)).set({ ...x, desc: nm, man: true });
+    }
     if (f === "per") {
       if (!d.ini || !d.fim || d.fim <= d.ini) {
         alert("A data de fim precisa ser depois da data de início.");
@@ -998,6 +1156,8 @@ document.addEventListener("submit", async (e) => {
             v,
             fo: d.fo.trim(),
             nf: d.nf.trim(),
+            it: (d.it || "").trim(),
+            ...qBase(num(d.q), num(d.c), d.cu),
             d: d.d,
             ts: Date.now(),
             pa: (prods.find((y) => y.id === d.pr) || {}).preco || 0,

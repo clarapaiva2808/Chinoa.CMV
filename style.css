@@ -267,3 +267,34 @@ td:has(input) {
 form.login{max-width:520px}
 .conexao{position:sticky;top:0;z-index:10;margin:0}
 button:disabled{opacity:.6;cursor:wait}
+
+/* detalhes do produto: nomes da nota e comparação de preços */
+section.det {
+  border: 1px solid var(--line);
+  padding: 0 1rem 1rem;
+  margin: 1.2rem 0;
+}
+
+h4 {
+  font: 500 1rem var(--sans);
+  margin: 1.2rem 0 0.3rem;
+}
+
+.cx {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.cx input {
+  flex: 1;
+  min-width: 4rem;
+}
+
+tr.ok td {
+  color: var(--ok);
+  font-weight: 400;
+}
+
+.cx select {
+  flex: 0 0 4.2rem;
+}
