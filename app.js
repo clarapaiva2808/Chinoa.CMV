@@ -487,7 +487,7 @@ function draw() {
   let h =
     '<nav class="t" aria-label="Seções">' +
     tabs
-      .map((t) => `"<button data-tab="${t[0]}" aria-current="${tab === t[0]}">${t[1]}</button>"`)
+      .map((t) => `<button data-tab="${t[0]}" aria-current="${tab === t[0]}">${t[1]}</button>`)
       .join("") +
     "</nav>";
   if (tab === "prod") h += vProd();
@@ -551,9 +551,9 @@ function vPer() {
     const pv = prevPer(p.inicio, p.id);
     if (pv && Object.values(pv.final || {}).some((v) => v)) {
       if (sameQ(p.inicial, pv.final))
-        h += `"<p class="mut">A contagem inicial é a contagem final do período ${dt(pv.inicio)} a ${dt(pv.fim)}.</p>"`;
+        h += `<p class="mut">A contagem inicial é a contagem final do período ${dt(pv.inicio)} a ${dt(pv.fim)}.</p>`;
       else
-        h += `"<div class="warn">A contagem inicial está diferente da contagem final do período anterior (${dt(pv.inicio)} a ${dt(pv.fim)}). <button class="l" data-a="carry" data-id="${esc(pv.id)}">Usar a contagem final e os custos finais do período anterior</button></div>"`;
+        h += `<div class="warn">A contagem inicial está diferente da contagem final do período anterior (${dt(pv.inicio)} a ${dt(pv.fim)}). <button class="l" data-a="carry" data-id="${esc(pv.id)}">Usar a contagem final e os custos finais do período anterior</button></div>`;
     }
     h +=
       "<div class='sc'><table><tr><th>Produto</th><th>Un.</th><th>Contagem inicial</th><th>Custo unit. inicial (R$)</th><th>Contagem final</th><th class='r'>Custo unit. final</th></tr>" +
