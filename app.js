@@ -330,6 +330,24 @@ const dt = (s) => (s ? s.split("-").reverse().join("/") : "");
 const uid = () =>
   Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+// MODO CLIENTE: só visualização. O tipo da conta vem do banco (supabase-db.js), que também recusa
+// qualquer gravação de cliente; aqui a tela só deixa de mostrar o que ele não pode usar.
+const soVer = window.CHINOA_PAPEL === "cliente";
+const VER_ACOES = ["pver", "cat", "expper", "expall"]; // botões que não alteram nada
+// Tira formulários e botões de alteração e troca os campos editáveis por texto.
+// Todo botão novo com data-a fica escondido do cliente, a não ser que entre em VER_ACOES.
+function limparEdicao() {
+  document.querySelectorAll("#app form[data-f], #app .ed").forEach((el) => el.remove());
+  document.querySelectorAll("#top [data-a], #app [data-a]").forEach((el) => {
+    if (!VER_ACOES.includes(el.dataset.a)) el.remove();
+  });
+  document.querySelectorAll("#app [data-c], #top #est").forEach((el) => {
+    const s = document.createElement("span");
+    s.textContent = el.tagName !== "SELECT" ? el.value || "—" : el.value ? el.selectedOptions[0].text : "—";
+    el.replaceWith(s);
+  });
+}
+
 let dl = null;
 let db = null;
 let ests = [];
@@ -554,6 +572,11 @@ function draw() {
     (eid ? '<button class="l" data-a="renest">Renomear</button><button class="l" data-a="delest">Excluir</button>' : "") +
     '<button class="l" data-a="newest">+ Novo estabelecimento</button>';
   const app = $("#app");
+  if (!eid && soVer) {
+    limparEdicao();
+    app.innerHTML = "<h2>Sua conta está criada</h2><p class='mut'>Falta a profissional que atende você ligar esta conta ao seu estabelecimento. Depois disso, recarregue esta página para ver os dados.</p>";
+    return;
+  }
   if (!eid) {
     app.innerHTML =
       "<h2>Comece cadastrando um estabelecimento</h2><p class='mut'>Cada estabelecimento tem produtos, contagens e compras separados.</p>" +
@@ -565,8 +588,9 @@ function draw() {
     ["cont", "Contagens"],
     ["comp", "Compras"],
     ["foto", "Foto da nota"],
-    ["res", "Resultado do CMV"]
-  ];
+    ["res", "Resultado do CMV"],
+    ["cli", "Clientes"]
+  ].filter(([k]) => (k === "foto" ? !soVer : k === "cli" ? !!window.CHINOA_CLIENTES : true));
   let h =
     '<nav class="t" aria-label="Seções">' +
     tabs
@@ -574,11 +598,43 @@ function draw() {
       .join("") +
     "</nav>";
   if (tab === "prod") h += vProd();
+  else if (tab === "cli") h += vCli();
   else h += vPer();
   app.innerHTML = h;
+  if (soVer) limparEdicao();
 }
 const fEst = () =>
   '<form class="g" data-f="est"><label>Nome do estabelecimento<input name="nome" required maxlength="80"></label><button>Cadastrar</button></form>';
+
+// CLIENTES: contas criadas no site. Cada cliente só enxerga o estabelecimento escolhido aqui.
+let clientes = null; // [{ email, est }], ou null enquanto carrega
+let cliErro = "";
+async function carregarClientes() {
+  cliErro = "";
+  try {
+    clientes = await window.CHINOA_CLIENTES.listar();
+  } catch (err) {
+    cliErro = err.message || String(err);
+  }
+  if (tab === "cli") render(true);
+}
+function vCli() {
+  const h = "<h2>Clientes</h2><p class='mut'>Quem cria conta no site aparece aqui. O cliente só visualiza, e só o estabelecimento que você escolher. Confirme com a pessoa que o e-mail é dela antes de ligar.</p>";
+  if (cliErro) return h + `<div class="warn">Não foi possível carregar os clientes: ${esc(cliErro)}</div>`;
+  if (!clientes) return h + "<p class='mut'>Carregando…</p>";
+  if (!clientes.length) return h + "<p class='mut'>Nenhum cliente criou conta ainda.</p>";
+  return (
+    h +
+    "<div class='sc'><table><tr><th>E-mail</th><th>Estabelecimento que o cliente vê</th></tr>" +
+    clientes
+      .map(
+        (c) =>
+          `<tr><td>${esc(c.email)}</td><td><select data-c="cli" data-id="${esc(c.email)}" aria-label="Estabelecimento de ${esc(c.email)}"><option value="">Nenhum (não vê dados)</option>${ests.map((e) => `<option value="${esc(e.id)}"${e.id === c.est ? " selected" : ""}>${esc(e.nome)}</option>`).join("")}</select></td></tr>`
+      )
+      .join("") +
+    "</table></div>"
+  );
+}
 
 function vProd() {
   if (cat && cat !== "-" && !cats().some(([k]) => k === cat)) cat = ""; // categoria excluída por outra pessoa
@@ -614,7 +670,7 @@ function vProd() {
       "<p class='mut'>Nenhum produto ainda. O valor unitário é atualizado a cada compra lançada.</p>" +
       fim
     );
-  h += "<p class='mut'>Em “Conteúdo de 1 unidade”, informe quanto vem em cada unidade, com a medida: 5 kg, 250 g, 1,5 L. O site usa isso para converter o estoque em kg ou litros e calcular o preço por kg/L. Se o mesmo produto vem em tamanhos diferentes (balde e potinho), cadastre um produto para cada tamanho.</p><p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
+  h += "<p class='mut ed'>Em “Conteúdo de 1 unidade”, informe quanto vem em cada unidade, com a medida: 5 kg, 250 g, 1,5 L. O site usa isso para converter o estoque em kg ou litros e calcular o preço por kg/L. Se o mesmo produto vem em tamanhos diferentes (balde e potinho), cadastre um produto para cada tamanho.</p><p class='mut ed'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
   h += nav;
   if (!vis.length)
     return h + `<p class='mut'>Nenhum produto ${cat === "-" ? "sem categoria" : "nesta categoria. Escolha a categoria de cada produto na lista “Todos”"}.</p>` + fim;
@@ -650,7 +706,7 @@ function vDet(id) {
   });
   const vs = Object.values(vg).sort((a, c) => (a.m.desc || "").localeCompare(c.m.desc || "", "pt-BR"));
   h +=
-    "<h4>Nomes na nota fiscal</h4><p class='mut'>Quando uma nota trouxer um destes nomes, o item já vem ligado a este produto. Itens de notas já confirmadas entram aqui sozinhos. Você também pode cadastrar antes, por exemplo o nome técnico da embalagem.</p>";
+    "<h4>Nomes na nota fiscal</h4><p class='mut ed'>Quando uma nota trouxer um destes nomes, o item já vem ligado a este produto. Itens de notas já confirmadas entram aqui sozinhos. Você também pode cadastrar antes, por exemplo o nome técnico da embalagem.</p>";
   h += vs.length
     ? "<div class='sc'><table><tr><th>Nome na nota</th><th>Fornecedor</th><th class='r'>Unid. de estoque por item</th><th class='r'>Peso/volume de cada item</th><th></th></tr>" +
       vs
@@ -728,9 +784,10 @@ function vPer() {
   if (!p)
     return (
       h +
-      "<p class='mut'>Crie um período, por exemplo do dia 1º de um mês ao dia 1º do seguinte. O faturamento precisa cobrir o mesmo intervalo das contagens. A contagem inicial de um período novo já vem preenchida com a contagem final do período anterior.</p>"
+      (soVer ? "<p class='mut'>Nenhum período cadastrado ainda.</p>" : "") +
+      "<p class='mut ed'>Crie um período, por exemplo do dia 1º de um mês ao dia 1º do seguinte. O faturamento precisa cobrir o mesmo intervalo das contagens. A contagem inicial de um período novo já vem preenchida com a contagem final do período anterior.</p>"
     );
-  if (!prods.length) return h + "<p class='mut'>Cadastre os produtos primeiro.</p>";
+  if (!prods.length) return h + (soVer ? "<p class='mut'>Nenhum produto cadastrado ainda.</p>" : "<p class='mut'>Cadastre os produtos primeiro.</p>");
   if (tab === "cont") {
     h += "<h3>Contagens de estoque</h3>";
     const pv = prevPer(p.inicio, p.id);
@@ -749,17 +806,17 @@ function vPer() {
             `<tr><td>${esc(pn(x))}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}${eqv(1, x)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}">${eqv((p.inicial || {})[x.id] || 0, x)}</td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}">${eqv((p.final || {})[x.id] || 0, x)}</td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
         )
         .join("") +
-      "</table></div><p class='mut'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
+      "</table></div><p class='mut'><span class='ed'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). </span>O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
   }
   if (tab === "foto") h += vFoto();
   if (tab === "comp") {
     h +=
-      vImp() +
-      "<h3>Lançar compra</h3><form class='g' data-f='compra'><label>Produto<select name='pr' required>" +
+      (soVer ? "<h3>Compras</h3>" : vImp()) +
+      "<h3 class='ed'>Lançar compra</h3><form class='g' data-f='compra'><label>Produto<select name='pr' required>" +
       ativos()
         .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(unc(x))})</option>`)
         .join("") +
-      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Item como vem na nota<input name='it' maxlength='120'></label><label>Peso/volume de cada item<span class='cx'><input name='c' inputmode='decimal' placeholder='ex.: 350'>" + cuSel("name='cu' aria-label='Unidade do peso/volume'") + "</span></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque. O peso/volume de cada item (ex.: maionese de 350 g) serve para comparar o preço por quilo entre tamanhos e marcas. Se ficar vazio, vale o conteúdo de 1 unidade cadastrado no produto.</p>";
+      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Item como vem na nota<input name='it' maxlength='120'></label><label>Peso/volume de cada item<span class='cx'><input name='c' inputmode='decimal' placeholder='ex.: 350'>" + cuSel("name='cu' aria-label='Unidade do peso/volume'") + "</span></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut ed'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque. O peso/volume de cada item (ex.: maionese de 350 g) serve para comparar o preço por quilo entre tamanhos e marcas. Se ficar vazio, vale o conteúdo de 1 unidade cadastrado no produto.</p>";
     const c = compras(p);
     h +=
       c.length
@@ -1273,8 +1330,10 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.tab) {
     tab = t.dataset.tab;
     render();
+    if (tab === "cli") carregarClientes();
     return;
   }
+  if (soVer && !VER_ACOES.includes(t.dataset.a)) return;
   const a = t.dataset.a,
     p = per(),
     b = "est/" + eid;
@@ -1406,6 +1465,7 @@ document.addEventListener("submit", async (e) => {
   const f = e.target.dataset.f;
   if (!f || !db) return;
   e.preventDefault();
+  if (soVer) return;
   const d = Object.fromEntries(new FormData(e.target)),
     b = "est/" + eid;
   try {
@@ -1531,6 +1591,13 @@ document.addEventListener("change", async (e) => {
   const b = "est/" + eid,
     p = per();
   try {
+    if (c === "cli") {
+      try {
+        await window.CHINOA_CLIENTES.ligar(t.dataset.id, t.value);
+      } finally {
+        await carregarClientes(); // mostra o que ficou gravado, mesmo se falhar
+      }
+    }
     if (c === "marca") await db.doc(b + "/produtos/" + t.dataset.id).update({ marca: t.value.trim() });
     if (c === "cat") await db.doc(b + "/produtos/" + t.dataset.id).update({ cat: t.value });
     if (c === "med") {
