@@ -1,7 +1,8 @@
 /* ---------------------------------------------------------------
    Login + banco online (Supabase)
    1. Mostra a tela de login até a pessoa entrar.
-   2. Confere se o e-mail está na lista "equipe" do banco.
+   2. Pergunta ao banco o tipo da conta: "profissional" altera os dados,
+      "cliente" só visualiza o próprio estabelecimento (regra garantida no banco).
    3. Cria window.claude.use("db") com a mesma interface que o app.js
       já usava (doc/collection, get/set/update/delete/add/onSnapshot),
       gravando na tabela "docs" do Supabase, e só então carrega o app.js.
@@ -21,33 +22,96 @@
   let iniciado = false, recuperando = false;
 
   /* ---------------- telas de acesso ---------------- */
-  function telaLogin(msg) {
+  // nome e formulário no meio da tela enquanto a pessoa não entrou (ver "body.acesso" no style.css)
+  const centralizar = sim => document.body.classList.toggle("acesso", sim);
+  const enderecoSite = location.origin + location.pathname;
+
+  // aba escolhida na tela de acesso. O tipo que vale é sempre o gravado no banco.
+  const TIPOS = { cliente: "Cliente", profissional: "Profissional" };
+  let tipo = "cliente", conferirTipo = false, avisoLogin = "", emailLogin = "";
+  const abasTipo = () => `<nav class="t" aria-label="Tipo de conta">${Object.entries(TIPOS).map(([k, t]) => `<button type="button" data-tipo="${k}" aria-current="${k === tipo}">${t}</button>`).join("")}</nav>
+      <p class="mut">${tipo === "cliente" ? "Para consultar os dados do seu estabelecimento, sem alterar." : "Para lançar e alterar produtos, contagens e compras."}</p>`;
+
+  function telaLogin(msg, emailAtual) {
+    centralizar(true);
     conta.innerHTML = "";
     app.innerHTML = `
       <h2>Entrar</h2>
+      ${abasTipo()}
       <form class="g login" id="f-login">
-        <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+        <label>E-mail<input name="email" type="email" autocomplete="username" value="${esc(emailAtual)}" required></label>
         <label>Senha<input name="senha" type="password" autocomplete="current-password" required></label>
         <button>Entrar</button>
       </form>
-      <p class="mut"><button class="l" type="button" id="esqueci">Esqueci minha senha</button></p>
-      ${msg ? '<div class="warn">' + esc(msg) + "</div>" : ""}`;
+      ${msg ? '<div class="warn" role="status">' + esc(msg) + "</div>" : ""}
+      ${tipo === "cliente" ? '<p class="mut">Ainda não tem acesso? <button class="l" type="button" id="criar">Criar conta</button></p>' : ""}
+      <p class="mut"><button class="l" type="button" id="esqueci">Esqueci minha senha</button></p>`;
     const f = document.getElementById("f-login");
+    const digitado = () => f.elements.email.value.trim();
+    app.querySelectorAll("[data-tipo]").forEach(b => { b.onclick = () => { tipo = b.dataset.tipo; telaLogin("", digitado()); }; });
     f.onsubmit = async e => {
       e.preventDefault();
+      const email = digitado();
       const b = f.querySelector("button"); b.disabled = true; b.textContent = "Entrando…";
-      const { error } = await sb.auth.signInWithPassword({ email: f.elements.email.value.trim(), password: f.elements.senha.value });
-      if (error) telaLogin(/invalid/i.test(error.message) ? "E-mail ou senha incorretos." : "Não foi possível entrar: " + error.message);
+      conferirTipo = true;
+      const { error } = await sb.auth.signInWithPassword({ email, password: f.elements.senha.value });
+      if (!error) return;
+      conferirTipo = false;
+      telaLogin(
+        error.code === "email_not_confirmed" ? "Falta confirmar seu e-mail. Abra o link que enviamos para você e tente de novo."
+        : /invalid/i.test(error.message) ? "E-mail ou senha incorretos."
+        : "Não foi possível entrar: " + error.message, email);
     };
+    const criar = document.getElementById("criar");      // só na aba Cliente: conta nova é sempre de cliente
+    if (criar) criar.onclick = () => telaCriarConta("", digitado());
     document.getElementById("esqueci").onclick = async () => {
-      const email = f.elements.email.value.trim() || prompt("Seu e-mail:");
+      const email = digitado() || prompt("Seu e-mail:");
       if (!email) return;
-      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
-      telaLogin(error ? "Não foi possível enviar: " + error.message : "Se este e-mail estiver cadastrado, chega nele um link para criar uma senha nova.");
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: enderecoSite });
+      telaLogin(error ? "Não foi possível enviar: " + error.message : "Se este e-mail estiver cadastrado, chega nele um link para criar uma senha nova.", email);
+    };
+  }
+
+  const ERROS_CADASTRO = {
+    signup_disabled: "A criação de contas está desligada no momento. Fale com a administradora.",
+    user_already_exists: "Este e-mail já tem conta. Volte e entre com a sua senha.",
+    email_exists: "Este e-mail já tem conta. Volte e entre com a sua senha.",
+    weak_password: "Esta senha é fraca. Use uma mais longa, misturando letras e números.",
+    email_address_invalid: "Este e-mail não é válido.",
+    email_address_not_authorized: "O envio de e-mails para este endereço ainda não está liberado. Fale com a administradora.",
+    over_email_send_rate_limit: "Muitos cadastros em pouco tempo. Espere alguns minutos e tente de novo."
+  };
+
+  function telaCriarConta(msg, emailAtual) {
+    centralizar(true);
+    conta.innerHTML = "";
+    app.innerHTML = `
+      <h2>Criar conta de cliente</h2>
+      <p class="mut">Para consultar os dados do seu estabelecimento, sem alterar.</p>
+      <form class="g login" id="f-criar">
+        <label>E-mail<input name="email" type="email" autocomplete="username" value="${esc(emailAtual)}" required></label>
+        <label>Senha (mínimo 8 caracteres)<input name="s1" type="password" minlength="8" autocomplete="new-password" required></label>
+        <label>Repita a senha<input name="s2" type="password" minlength="8" autocomplete="new-password" required></label>
+        <button>Criar conta</button>
+      </form>
+      ${msg ? '<div class="warn" role="status">' + esc(msg) + "</div>" : ""}
+      <p class="mut">Já tem conta? <button class="l" type="button" id="voltar">Entrar</button></p>`;
+    const f = document.getElementById("f-criar");
+    document.getElementById("voltar").onclick = () => telaLogin("", f.elements.email.value.trim());
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const email = f.elements.email.value.trim();
+      if (f.elements.s1.value !== f.elements.s2.value) return telaCriarConta("As duas senhas não são iguais.", email);
+      const b = f.querySelector("button"); b.disabled = true; b.textContent = "Criando…";
+      const { data, error } = await sb.auth.signUp({ email, password: f.elements.s1.value, options: { emailRedirectTo: enderecoSite } });
+      if (error) return telaCriarConta(ERROS_CADASTRO[error.code] || "Não foi possível criar a conta: " + error.message, email);
+      if (data.session) return;          // sem confirmação por e-mail: o login já aconteceu e entrar() assume
+      telaLogin("Quase pronto: abra o link de confirmação enviado para " + email + ". Se você já tinha conta, entre com a sua senha.", email);
     };
   }
 
   function telaNovaSenha(msg) {
+    centralizar(true);
     app.innerHTML = `
       <h2>Criar senha nova</h2>
       <form class="g login" id="f-senha">
@@ -68,8 +132,8 @@
     };
   }
 
-  function barraConta(email) {
-    conta.innerHTML = `<span class="mut">${esc(email)}</span>
+  function barraConta(email, papel) {
+    conta.innerHTML = `<span class="mut">${esc(email)}${papel === "cliente" ? " · somente visualização" : ""}</span>
       <button class="l" type="button" id="b-senha">Trocar senha</button>
       <button class="l" type="button" id="b-sair">Sair</button>`;
     document.getElementById("b-sair").onclick = async () => { await sb.auth.signOut(); location.replace(location.pathname); };
@@ -87,12 +151,35 @@
     iniciado = true;
     barraConta(session.user.email);
     aviso("Carregando…");
-    const { data: ok, error } = await sb.rpc("na_equipe");
+    const { data: papel, error } = await sb.rpc("meu_papel");
     if (error) { iniciado = false; aviso("Não foi possível conectar ao banco: " + esc(error.message)); return; }
-    if (!ok) {
-      aviso("Seu login funcionou, mas o e-mail <b>" + esc(session.user.email) + "</b> ainda não foi liberado na lista da equipe. Peça para a administradora incluir você.");
+    if (!papel) {
+      centralizar(true);
+      aviso("O e-mail <b>" + esc(session.user.email) + "</b> não tem acesso ao site. Fale com a administradora.");
       return;
     }
+    if (conferirTipo && papel !== tipo) {   // entrou pela aba errada
+      avisoLogin = "Esta conta é de " + papel + ". Entre pela aba " + TIPOS[papel] + ".";
+      emailLogin = session.user.email;
+      iniciado = conferirTipo = false;
+      tipo = papel;
+      await sb.auth.signOut({ scope: "local" });
+      return;
+    }
+    centralizar(false);
+    barraConta(session.user.email, papel);
+    window.CHINOA_PAPEL = papel;
+    if (papel === "profissional") window.CHINOA_CLIENTES = {
+      async listar() {
+        const { data, error } = await sb.rpc("listar_clientes");
+        if (error) throw error;
+        return data;                                   // [{ email, est }]
+      },
+      async ligar(email, est) {
+        const { error } = await sb.rpc("ligar_cliente", { p_email: email, p_est: est || null });
+        if (error) throw error;
+      }
+    };
     ligarBanco();
     const s = document.createElement("script");
     s.src = "app.js";
@@ -101,7 +188,7 @@
 
   sb.auth.onAuthStateChange((evento, session) => {
     if (evento === "PASSWORD_RECOVERY") { recuperando = true; telaNovaSenha(); return; }
-    if (evento === "SIGNED_OUT") { if (iniciado) location.replace(location.pathname); else telaLogin(); return; }
+    if (evento === "SIGNED_OUT") { if (iniciado) location.replace(location.pathname); else telaLogin(avisoLogin, emailLogin); avisoLogin = ""; return; }
     // o SDK pede que nada assíncrono do Supabase rode dentro deste callback
     if (session && (evento === "INITIAL_SESSION" || evento === "SIGNED_IN")) setTimeout(() => entrar(session), 0);
     else if (!session && evento === "INITIAL_SESSION") telaLogin();

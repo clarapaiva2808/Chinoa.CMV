@@ -288,7 +288,66 @@ td:has(input) {
 
 /* login e conexão (Supabase) */
 .conta{display:flex;gap:.3rem;align-items:center;flex-wrap:wrap;font-size:.85rem}
-form.login{max-width:520px}
+/* antes de entrar: nome e formulário no meio da tela */
+body.acesso {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 1.5rem 0;
+}
+
+body.acesso header {
+  border: 0;
+  padding: 0;
+}
+
+body.acesso header .w {
+  flex-direction: column;
+  justify-content: center;
+}
+
+body.acesso .b,
+body.acesso main {
+  text-align: center;
+}
+
+body.acesso .b b {
+  font-size: 2.8rem;
+  margin-bottom: 0.4rem;
+}
+
+body.acesso .sel:empty,
+body.acesso .conta:empty {
+  display: none;
+}
+
+body.acesso main {
+  width: 100%;
+  max-width: 420px;
+}
+
+body.acesso form.login {
+  grid-template-columns: 1fr;
+  gap: 0.9rem;
+  padding: 1.4rem;
+  text-align: left;
+}
+
+body.acesso nav.t {
+  justify-content: center;
+  margin: 0 0 0.6rem;
+}
+
+body.acesso nav.t button {
+  flex: 1;
+}
+
+body.acesso .mut {
+  margin: 0.4rem 0;
+}
+
 .conexao{position:sticky;top:0;z-index:10;margin:0}
 button:disabled{opacity:.6;cursor:wait}
 

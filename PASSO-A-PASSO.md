@@ -28,15 +28,7 @@ Arquivos deste repositório:
 
 1. No menu da esquerda, abra **SQL Editor**.
 2. Abra o arquivo `supabase-setup.sql` aqui no GitHub, clique no botão de copiar (ícone de duas folhas, em cima do código) e cole no editor.
-3. **Antes de rodar**, vá até o fim do texto e troque `troque-pelo-seu-email@exemplo.com` pelo seu e-mail, em letras minúsculas. Se já quiser liberar as nutricionistas, coloque um e-mail por linha, assim:
-   ```sql
-   insert into public.equipe (email) values
-     ('voce@exemplo.com'),
-     ('nutri1@exemplo.com'),
-     ('nutri2@exemplo.com')
-   on conflict do nothing;
-   ```
-4. Clique em **Run**. Deve aparecer "Success. No rows returned".
+3. Clique em **Run**. Deve aparecer "Success. No rows returned".
 
 ## Passo 3. Ligar o site ao banco
 
@@ -49,22 +41,19 @@ Arquivos deste repositório:
 
 > Nunca use a **secret key** (`sb_secret_…`) nem a "service_role" no site. Se preferir, me mande só a URL e a publishable key aqui no chat (elas são públicas por natureza) que eu preencho o `config.js` no repositório para você.
 
-## Passo 4. Fechar o cadastro e criar os logins
+## Passo 4. Contas de profissional e de cliente
 
-Só entra quem você cadastrar.
+- **Profissional** vê e altera tudo. Só quem você marcar no banco.
+- **Cliente** cria a própria conta no site, entra na hora e só visualiza o estabelecimento que uma profissional escolher na aba **Clientes**. Antes disso não vê dado nenhum.
 
-1. No menu da esquerda: **Authentication → Sign In / Providers** (em algumas versões, **Authentication → Settings**).
-   - Desligue **Allow new users to sign up**.
-   - Confira que **Email** está ligado.
-2. **Authentication → Users → Add user → Create new user**.
-   - Coloque o e-mail e uma senha provisória.
-   - Marque **Auto Confirm User**.
-   - Faça isso para você e para cada nutricionista.
-3. Passe a senha provisória para cada pessoa. Ao entrar, ela pode clicar em **Trocar senha**, no canto de cima do site.
+1. No menu da esquerda: **Authentication → Sign In / Providers**.
+   - Ligue **Allow new users to sign up**.
+   - Clique em **Email**, desligue **Confirm email** e salve. Se ficar ligado, a pessoa só entra depois de abrir um link recebido por e-mail.
+2. Para cada profissional: **Authentication → Users → Add user → Create new user**, com o e-mail, uma senha provisória e **Auto Confirm User** marcado. Depois rode no SQL Editor (e-mail em minúsculas):
+   `update public.equipe set papel = 'profissional' where email = 'nova@exemplo.com';`
+3. Ao entrar, a profissional pode clicar em **Trocar senha**, no canto de cima do site.
 
-> Para alguém entrar, o e-mail precisa estar **nos dois lugares**: no usuário (este passo) e na lista `equipe` (passo 2). Para incluir alguém depois, crie o usuário e rode no SQL Editor:
-> `insert into public.equipe (email) values ('nova@exemplo.com');`
-> Para tirar alguém: `delete from public.equipe where email = 'pessoa@exemplo.com';` e apague o usuário em **Authentication → Users**.
+> Para tirar o acesso de alguém: `delete from public.equipe where email = 'pessoa@exemplo.com';`. Não apague o usuário em **Authentication → Users**, senão a pessoa consegue se cadastrar de novo (como cliente).
 
 ## Passo 5. Publicar na Vercel (ligada ao GitHub)
 
@@ -106,8 +95,8 @@ Não nesta versão. Enquanto o `config.js` não estiver preenchido, o site mostr
 **Quero um endereço próprio (ex.: cmv.chinoa.com.br).**
 Na Vercel: projeto → **Settings → Domains → Add**, e siga as instruções de DNS do seu provedor de domínio. Depois atualize a **Site URL** do passo 6.
 
-**"Seu e-mail ainda não foi liberado".**
-O login existe, mas o e-mail não está na lista `equipe`. Rode o `insert` do passo 4.
+**"O e-mail não tem acesso ao site".**
+O login existe, mas o e-mail foi tirado da lista `equipe`. Para devolver o acesso como cliente: `insert into public.equipe (email) values ('pessoa@exemplo.com');`
 
 **O projeto grátis do Supabase pausa?**
 Projetos grátis sem nenhum acesso por 7 dias podem ser pausados. Com uso semanal isso não acontece; se acontecer, é só entrar no painel do Supabase e clicar em **Restore**. Os dados continuam lá.
