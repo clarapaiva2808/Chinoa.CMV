@@ -250,11 +250,14 @@ const eqv = (q, x) => (fTot(q, x) ? `<br><small class="mut">= ${fTot(q, x)}</sma
 // Unidade com o conteúdo, ex.: "balde de 5 kg"
 const unc = (x) => (x.un || "") + (conv(x) ? " de " + medTxt(x) : "");
 
-// CATEGORIAS: guardadas no produto (campo cat). Para criar outra, basta acrescentar uma linha aqui.
+// CATEGORIAS: o produto guarda o código da categoria (campo cat). Além das três fixas, as criadas na tela
+// ficam na coleção "categorias" e valem para todos os estabelecimentos.
 const CATS = [["congelado", "Congelado"], ["resfriado", "Resfriado"], ["hortifruti", "Hortifruti"]];
-const catNome = (x) => (CATS.find(([k]) => k === x.cat) || ["", ""])[1];
+let catsX = []; // categorias criadas na tela: [código, nome]
+const cats = () => [...CATS, ...catsX];
+const catNome = (x) => (cats().find(([k]) => k === x.cat) || ["", ""])[1];
 const catSel = (attrs, v) =>
-  `<select ${attrs}><option value="">Sem categoria</option>${CATS.map(([k, t]) => `<option value="${k}"${k === v ? " selected" : ""}>${t}</option>`).join("")}</select>`;
+  `<select ${attrs}><option value="">Sem categoria</option>${cats().map(([k, t]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 
 // Preço por kg (ou L) de uma compra, ou null se não houver peso/volume.
 // Vale o peso/volume informado na compra; sem ele, o conteúdo por unidade cadastrado no produto.
@@ -578,6 +581,7 @@ const fEst = () =>
   '<form class="g" data-f="est"><label>Nome do estabelecimento<input name="nome" required maxlength="80"></label><button>Cadastrar</button></form>';
 
 function vProd() {
+  if (cat && cat !== "-" && !cats().some(([k]) => k === cat)) cat = ""; // categoria excluída por outra pessoa
   let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Marca<input name='marca' maxlength='60'></label><label>Categoria" + catSel("name='cat'", cat) + "</label><label>Unidade de estoque<input name='un' placeholder='balde, lata, kg' required maxlength='20'></label><label>Conteúdo de 1 unidade<input name='med' placeholder='ex.: 5 kg ou 250 g' maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
   const at = ativos(),
     arq = prods.filter((p) => p.arq);
@@ -592,21 +596,26 @@ function vProd() {
           .join("") +
         "</table></div>"
       : "";
+  const nCat = (k) => at.filter((p) => (k === "-" ? !catNome(p) : !k || p.cat === k)).length,
+    vis = at.filter((p) => (cat === "-" ? !catNome(p) : !cat || p.cat === cat)),
+    cx = catsX.find(([k]) => k === cat),
+    nav =
+      '<nav class="t" aria-label="Categorias">' +
+      [["", "Todos"], ...cats(), ["-", "Sem categoria"]]
+        .map(([k, t]) => `<button data-a="cat" data-id="${esc(k)}" aria-current="${cat === k}">${esc(t)} (${nCat(k)})</button>`)
+        .join("") +
+      '</nav><p><button class="l" data-a="newcat">+ Criar categoria</button>' +
+      (cx ? `<button class="l" data-a="rencat">Renomear “${esc(cx[1])}”</button><button class="l" data-a="delcat">Excluir “${esc(cx[1])}”</button>` : "") +
+      "</p>";
   if (!at.length)
     return (
       h +
+      nav +
       "<p class='mut'>Nenhum produto ainda. O valor unitário é atualizado a cada compra lançada.</p>" +
       fim
     );
   h += "<p class='mut'>Em “Conteúdo de 1 unidade”, informe quanto vem em cada unidade, com a medida: 5 kg, 250 g, 1,5 L. O site usa isso para converter o estoque em kg ou litros e calcular o preço por kg/L. Se o mesmo produto vem em tamanhos diferentes (balde e potinho), cadastre um produto para cada tamanho.</p><p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
-  const nCat = (k) => at.filter((p) => (k === "-" ? !catNome(p) : !k || p.cat === k)).length,
-    vis = at.filter((p) => (cat === "-" ? !catNome(p) : !cat || p.cat === cat));
-  h +=
-    '<nav class="t" aria-label="Categorias">' +
-    [["", "Todos"], ...CATS, ["-", "Sem categoria"]]
-      .map(([k, t]) => `<button data-a="cat" data-id="${k}" aria-current="${cat === k}">${t} (${nCat(k)})</button>`)
-      .join("") +
-    "</nav>";
+  h += nav;
   if (!vis.length)
     return h + `<p class='mut'>Nenhum produto ${cat === "-" ? "sem categoria" : "nesta categoria. Escolha a categoria de cada produto na lista “Todos”"}.</p>` + fim;
   return (
@@ -1250,6 +1259,14 @@ async function delEst() {
     sub();
   }
 }
+// Abre uma categoria na aba Produtos e já deixa ela escolhida no formulário de cadastro
+function abrirCat(k) {
+  cat = k;
+  pv = "";
+  render(true);
+  const s = document.querySelector('form[data-f="prod"] select[name="cat"]');
+  if (s) s.value = cat === "-" ? "" : cat;
+}
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-tab],[data-a]");
   if (!t || !db) return;
@@ -1283,11 +1300,32 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (a === "cat") {
-      cat = t.dataset.id;
-      pv = "";
-      render(true);
-      const s = document.querySelector('form[data-f="prod"] select[name="cat"]');
-      if (s) s.value = cat === "-" ? "" : cat; // o cadastro já vem com a categoria aberta
+      abrirCat(t.dataset.id);
+      return;
+    }
+    if (a === "newcat" || a === "rencat") {
+      const at = a === "rencat" ? catsX.find(([k]) => k === cat) : null,
+        n = (prompt(at ? "Novo nome da categoria:" : "Nome da nova categoria (vale para todos os estabelecimentos):", at ? at[1] : "") || "").trim().slice(0, 40);
+      if (!n || (at && n === at[1])) return;
+      const ig = cats().find(([k, x]) => nrm(x) === nrm(n) && (!at || k !== at[0]));
+      if (ig || ["todos", "sem categoria"].includes(nrm(n))) {
+        alert(`Já existe a categoria "${ig ? ig[1] : n}".`);
+        return;
+      }
+      if (at) await db.doc("categorias/" + at[0]).update({ nome: n });
+      else {
+        const r = await db.collection("categorias").add({ nome: n });
+        if (!catsX.some(([k]) => k === r.id)) catsX = [...catsX, [r.id, n]];
+        abrirCat(r.id);
+      }
+      return;
+    }
+    if (a === "delcat") {
+      const x = catsX.find(([k]) => k === cat);
+      if (!x || !confirm(`Excluir a categoria "${x[1]}" em todos os estabelecimentos? Os produtos dela não são apagados, só passam para "Sem categoria".`)) return;
+      await db.doc("categorias/" + x[0]).delete();
+      catsX = catsX.filter(([k]) => k !== x[0]);
+      abrirCat("");
       return;
     }
     if (a === "delvinc") {
@@ -1536,6 +1574,10 @@ render();
     render();
     return;
   }
+  db.collection("categorias").onSnapshot((s) => {
+    catsX = s.docs.map((d) => [d.id, d.data().nome || ""]).sort((a, c) => a[1].localeCompare(c[1], "pt-BR"));
+    render(true);
+  });
   db.collection("est").onSnapshot((s) => {
     ests = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, c) => (a.nome || "").localeCompare(c.nome || "", "pt-BR"));
     if (!eid && ests.length) {
