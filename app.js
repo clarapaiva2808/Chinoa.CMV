@@ -222,12 +222,52 @@ const qBase = (q, c, cu) => {
   const u = UNC[cu];
   return u && c > 0 && q > 0 ? { qb: q * c * u[1], mb: u[0] } : {};
 };
-// Preço por kg (ou L) de uma compra, ou null se não houver peso/volume
+// CONTEÚDO POR UNIDADE: quanto vem em 1 unidade de estoque do produto (campos c e cu), ex.: 1 balde = 5 kg.
+// Devolve o conteúdo já em kg ou L, ou null se não foi informado (ou se a unidade de estoque já é peso/volume).
+const conv = (x) => {
+  const u = x && x.c > 0 && !unBase(x.un) && UNC[x.cu];
+  return u ? { q: x.c * u[1], m: u[0] } : null;
+};
+// Lê o conteúdo digitado com a medida: "5 kg", "250 g", "1,5 L", "900ml". Vazio = sem conteúdo; null = não entendi.
+const lerMed = (s) => {
+  s = String(s || "").trim();
+  if (!s) return { c: 0, cu: "" };
+  const m = s.match(/^([\d.,]+)\s*(kg|quilos?|g|grs?|gramas?|ml|l|lts?|litros?)\.?$/i);
+  if (!m) return null;
+  const c = /^0\.\d+$/.test(m[1]) ? parseFloat(m[1]) : num(m[1]),
+    u = m[2].toLowerCase();
+  return c > 0 ? { c, cu: u === "kg" || u[0] === "q" ? "kg" : u[0] === "g" ? "g" : u === "ml" ? "ml" : "l" } : null;
+};
+const MED_ERRO = "Escreva o conteúdo com a medida, por exemplo: 5 kg, 250 g, 1,5 L ou 900 ml.";
+const medTxt = (x) => (x.c > 0 ? qi(x.c) + " " + (x.cu === "l" ? "L" : x.cu) : "");
+// Total de q unidades em kg/L (abaixo de 1, em g/ml), ex.: 3 baldes de 5 kg = "15 kg"
+const fTot = (q, x) => {
+  const k = conv(x),
+    t = k ? q * k.q : 0;
+  return !(t > 0) ? "" : t < 1 ? qf(t * 1000) + (k.m === "kg" ? " g" : " ml") : qf(t) + " " + k.m;
+};
+const eqv = (q, x) => (fTot(q, x) ? `<br><small class="mut">= ${fTot(q, x)}</small>` : "");
+// Unidade com o conteúdo, ex.: "balde de 5 kg"
+const unc = (x) => (x.un || "") + (conv(x) ? " de " + medTxt(x) : "");
+
+// CATEGORIAS: o produto guarda o código da categoria (campo cat). Além das três fixas, as criadas na tela
+// ficam na coleção "categorias" e valem para todos os estabelecimentos.
+const CATS = [["congelado", "Congelado"], ["resfriado", "Resfriado"], ["hortifruti", "Hortifruti"]];
+let catsX = []; // categorias criadas na tela: [código, nome]
+const cats = () => [...CATS, ...catsX];
+const catNome = (x) => (cats().find(([k]) => k === x.cat) || ["", ""])[1];
+const catSel = (attrs, v) =>
+  `<select ${attrs}><option value="">Sem categoria</option>${cats().map(([k, t]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+
+// Preço por kg (ou L) de uma compra, ou null se não houver peso/volume.
+// Vale o peso/volume informado na compra; sem ele, o conteúdo por unidade cadastrado no produto.
 const pBase = (c) => {
   if (c.qb > 0) return { v: c.v / c.qb, m: c.mb };
   const pr = prods.find((y) => y.id === c.pr),
-    u = pr && unBase(pr.un);
-  return u && c.qe > 0 ? { v: c.v / (c.qe * u[1]), m: u[0] } : null;
+    u = pr && unBase(pr.un),
+    k = conv(pr);
+  if (!(c.qe > 0)) return null;
+  return u ? { v: c.v / (c.qe * u[1]), m: u[0] } : k ? { v: c.v / (c.qe * k.q), m: k.m } : null;
 };
 const fBase = (b) => (b ? brl(b.v) + "/" + b.m : "—");
 const fCont = (c, cu) => (c ? qf(c) + " " + (cu === "l" ? "L" : cu || "g") : "—");
@@ -303,6 +343,7 @@ let eid = "";
 let pid = "";
 let tab = "prod";
 let pv = ""; // produto aberto nos detalhes
+let cat = ""; // categoria aberta na aba Produtos ("" = todos, "-" = sem categoria)
 let unsubs = [];
 let ready = false;
 
@@ -403,6 +444,7 @@ function sub() {
   maps = {};
   imp = null;
   pv = "";
+  cat = "";
   if (!eid) {
     render();
     return;
@@ -539,7 +581,8 @@ const fEst = () =>
   '<form class="g" data-f="est"><label>Nome do estabelecimento<input name="nome" required maxlength="80"></label><button>Cadastrar</button></form>';
 
 function vProd() {
-  let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Marca<input name='marca' maxlength='60'></label><label>Unidade de estoque<input name='un' placeholder='lata, kg, pacote' required maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
+  if (cat && cat !== "-" && !cats().some(([k]) => k === cat)) cat = ""; // categoria excluída por outra pessoa
+  let h = "<h2>Produtos</h2><form class='g' data-f='prod'><label>Produto<input name='nome' required maxlength='80'></label><label>Marca<input name='marca' maxlength='60'></label><label>Categoria" + catSel("name='cat'", cat) + "</label><label>Unidade de estoque<input name='un' placeholder='balde, lata, kg' required maxlength='20'></label><label>Conteúdo de 1 unidade<input name='med' placeholder='ex.: 5 kg ou 250 g' maxlength='20'></label><label>Valor unitário (R$)<input name='preco' inputmode='decimal' placeholder='0,00'></label><button>Adicionar</button></form>";
   const at = ativos(),
     arq = prods.filter((p) => p.arq);
   const fim =
@@ -553,20 +596,35 @@ function vProd() {
           .join("") +
         "</table></div>"
       : "";
+  const nCat = (k) => at.filter((p) => (k === "-" ? !catNome(p) : !k || p.cat === k)).length,
+    vis = at.filter((p) => (cat === "-" ? !catNome(p) : !cat || p.cat === cat)),
+    cx = catsX.find(([k]) => k === cat),
+    nav =
+      '<nav class="t" aria-label="Categorias">' +
+      [["", "Todos"], ...cats(), ["-", "Sem categoria"]]
+        .map(([k, t]) => `<button data-a="cat" data-id="${esc(k)}" aria-current="${cat === k}">${esc(t)} (${nCat(k)})</button>`)
+        .join("") +
+      '</nav><p><button class="l" data-a="newcat">+ Criar categoria</button>' +
+      (cx ? `<button class="l" data-a="rencat">Renomear “${esc(cx[1])}”</button><button class="l" data-a="delcat">Excluir “${esc(cx[1])}”</button>` : "") +
+      "</p>";
   if (!at.length)
     return (
       h +
+      nav +
       "<p class='mut'>Nenhum produto ainda. O valor unitário é atualizado a cada compra lançada.</p>" +
       fim
     );
-  h += "<p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
+  h += "<p class='mut'>Em “Conteúdo de 1 unidade”, informe quanto vem em cada unidade, com a medida: 5 kg, 250 g, 1,5 L. O site usa isso para converter o estoque em kg ou litros e calcular o preço por kg/L. Se o mesmo produto vem em tamanhos diferentes (balde e potinho), cadastre um produto para cada tamanho.</p><p class='mut'>O valor unitário daqui é usado só como ponto de partida para períodos novos. Períodos já criados guardam o próprio custo.</p>";
+  h += nav;
+  if (!vis.length)
+    return h + `<p class='mut'>Nenhum produto ${cat === "-" ? "sem categoria" : "nesta categoria. Escolha a categoria de cada produto na lista “Todos”"}.</p>` + fim;
   return (
     h +
-    "<div class='sc'><table><tr><th>Produto</th><th>Marca</th><th>Unidade</th><th>Valor unitário (R$)</th><th></th></tr>" +
-    at
+    "<div class='sc'><table><tr><th>Produto</th><th>Categoria</th><th>Marca</th><th>Unidade</th><th>Conteúdo de 1 unidade</th><th>Valor unitário (R$)</th><th></th></tr>" +
+    vis
       .map(
         (p) =>
-          `<tr><td>${esc(p.nome)}</td><td><input data-c="marca" data-id="${esc(p.id)}" maxlength="60" value="${esc(p.marca)}" aria-label="Marca de ${esc(p.nome)}"></td><td>${esc(p.un)}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}"></td><td><button class="l" data-a="pver" data-id="${p.id === pv ? "" : esc(p.id)}">${p.id === pv ? "Fechar" : "Nomes na nota e preços"}</button> <button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
+          `<tr><td>${esc(p.nome)}</td><td>${catSel(`data-c="cat" data-id="${esc(p.id)}" aria-label="Categoria de ${esc(p.nome)}"`, p.cat)}</td><td><input data-c="marca" data-id="${esc(p.id)}" maxlength="60" value="${esc(p.marca)}" aria-label="Marca de ${esc(p.nome)}"></td><td>${esc(p.un)}</td><td>${unBase(p.un) ? "<span class='mut'>—</span>" : `<input data-c="med" data-id="${esc(p.id)}" maxlength="20" placeholder="ex.: 5 kg" value="${esc(medTxt(p))}" aria-label="Conteúdo de 1 unidade de ${esc(p.nome)}">`}</td><td><input data-c="preco" data-id="${esc(p.id)}" inputmode="decimal" value="${mi(p.preco)}" aria-label="Valor unitário de ${esc(p.nome)}">${conv(p) && p.preco > 0 ? `<br><small class="mut">${fBase({ v: p.preco / conv(p).q, m: conv(p).m })}</small>` : ""}</td><td><button class="l" data-a="pver" data-id="${p.id === pv ? "" : esc(p.id)}">${p.id === pv ? "Fechar" : "Nomes na nota e preços"}</button> <button class="l" data-a="delprod" data-id="${esc(p.id)}">Excluir</button></td></tr>`
       )
       .join("") +
     "</table></div>" +
@@ -634,7 +692,7 @@ function vDet(id) {
     min = Math.min(...gl.map(val));
   gl.sort((a, c) => val(a) - val(c));
   if (gl.length > 1)
-    h += `<p class="mut">Comparando pelo último preço ${porB ? "por " + gl[0].b.m : "por " + esc(x.un) + " (informe o peso/volume dos itens para comparar por quilo)"}. O mais barato está em verde.</p>`;
+    h += `<p class="mut">Comparando pelo último preço ${porB ? "por " + gl[0].b.m : "por " + esc(x.un) + " (informe o conteúdo de 1 unidade do produto ou o peso/volume dos itens para comparar por quilo)"}. O mais barato está em verde.</p>`;
   h +=
     `<div class='sc'><table><tr><th>Item da nota</th><th>Fornecedor</th><th>Comprado de</th><th class='r'>Compras</th><th class='r'>Último preço por ${esc(x.un)}</th><th class='r'>Último preço por kg/L</th><th class='r'>Média por kg/L</th><th class='r'>Diferença</th></tr>` +
     gl
@@ -656,7 +714,7 @@ function vDet(id) {
       .join("") +
     "</table></div>" +
     (hs.length > 50 ? "<p class='mut'>Mostrando as 50 compras mais recentes.</p>" : "") +
-    "<p class='mut'>Compras lançadas antes desta atualização não têm o nome do item nem o peso/volume. Se a unidade de estoque do produto já for kg, g, L ou ml, o preço por quilo/litro sai dela.</p></section>";
+    "<p class='mut'>Compras lançadas antes desta atualização não têm o nome do item nem o peso/volume. Se a unidade de estoque do produto já for kg, g, L ou ml, o preço por quilo/litro sai dela. Se não for, ele sai do conteúdo de 1 unidade cadastrado no produto.</p></section>";
   return h;
 }
 
@@ -688,7 +746,7 @@ function vPer() {
         .filter((x) => !x.arq || (p.inicial || {})[x.id] || (p.final || {})[x.id])
         .map(
           (x) =>
-            `<tr><td>${esc(pn(x))}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}"></td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}"></td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
+            `<tr><td>${esc(pn(x))}${x.arq ? " <span class='mut'>(arquivado)</span>" : ""}</td><td>${esc(x.un)}${eqv(1, x)}</td><td><input data-c="qty" data-k="inicial" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.inicial || {})[x.id])}" aria-label="Contagem inicial de ${esc(x.nome)}">${eqv((p.inicial || {})[x.id] || 0, x)}</td><td><input data-c="cini" data-id="${esc(x.id)}" inputmode="decimal" value="${mi(custoIni(p, x.id))}" aria-label="Custo unitário inicial de ${esc(x.nome)}"></td><td><input data-c="qty" data-k="final" data-id="${esc(x.id)}" inputmode="decimal" value="${qi((p.final || {})[x.id])}" aria-label="Contagem final de ${esc(x.nome)}">${eqv((p.final || {})[x.id] || 0, x)}</td><td class="r">${brl(custoFim(p, x.id))}</td></tr>`
         )
         .join("") +
       "</table></div><p class='mut'>Use vírgula para decimais (1,5). Ponto separa milhar (1.600 = mil e seiscentos). O custo final é o da última compra do produto neste período; sem compra, é o custo inicial.</p>";
@@ -699,9 +757,9 @@ function vPer() {
       vImp() +
       "<h3>Lançar compra</h3><form class='g' data-f='compra'><label>Produto<select name='pr' required>" +
       ativos()
-        .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(x.un)})</option>`)
+        .map((x) => `<option value="${esc(x.id)}">${esc(pn(x))} (${esc(unc(x))})</option>`)
         .join("") +
-      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Item como vem na nota<input name='it' maxlength='120'></label><label>Peso/volume de cada item<span class='cx'><input name='c' inputmode='decimal' placeholder='ex.: 350'>" + cuSel("name='cu' aria-label='Unidade do peso/volume'") + "</span></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque. O peso/volume de cada item (ex.: maionese de 350 g) serve para comparar o preço por quilo entre tamanhos e marcas.</p>";
+      "</select></label><label>Quantidade na nota<input name='q' inputmode='decimal' required></label><label>Unidades de estoque em cada item da nota<input name='f' inputmode='decimal' value='1' title='Ex.: 1 fardo = 12 latas, informe 12'></label><label>Valor total (R$)<input name='v' inputmode='decimal' required></label><label>Item como vem na nota<input name='it' maxlength='120'></label><label>Peso/volume de cada item<span class='cx'><input name='c' inputmode='decimal' placeholder='ex.: 350'>" + cuSel("name='cu' aria-label='Unidade do peso/volume'") + "</span></label><label>Fornecedor<input name='fo' maxlength='80'></label><label>Nº da nota<input name='nf' maxlength='30'></label><label>Data<input type='date' name='d'></label><button>Lançar</button></form><p class='mut'>Exemplo: 5 fardos com 12 latas cada, quantidade 5 e unidades 12, entram 60 latas no estoque. O peso/volume de cada item (ex.: maionese de 350 g) serve para comparar o preço por quilo entre tamanhos e marcas. Se ficar vazio, vale o conteúdo de 1 unidade cadastrado no produto.</p>";
     const c = compras(p);
     h +=
       c.length
@@ -710,7 +768,7 @@ function vPer() {
             .map((x) => {
               const pr = prods.find((y) => y.id === x.pr),
                 ref = x._id != null ? `data-id="${esc(x._id)}"` : `data-i="${x._leg}"`;
-              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pn(pr) : "(removido)")}${x.it ? "<br><small class='mut'>" + esc(x.it) + "</small>" : ""}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}</td><td class="r">${brl(x.v)}</td><td class="r">${fBase(pBase(x))}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
+              return `<tr><td>${dt(x.d)}</td><td>${esc(pr ? pn(pr) : "(removido)")}${x.it ? "<br><small class='mut'>" + esc(x.it) + "</small>" : ""}</td><td>${esc(x.fo)}</td><td>${esc(x.nf)}</td><td class="r">${qf(x.qe)}${x.qb > 0 ? "" : eqv(x.qe, pr)}</td><td class="r">${brl(x.v)}</td><td class="r">${fBase(pBase(x))}</td><td><button class="l" data-a="delcompra" ${ref}>Excluir</button></td></tr>`;
             })
             .join("") +
           "</table></div>"
@@ -983,7 +1041,7 @@ function vRev() {
                 ? `<td class="r"><input data-i2="${i}.${j}" data-k2="q" inputmode="decimal" value="${qi(x.q)}" aria-label="Quantidade de ${esc(x.desc)}"> ${esc(x.un)}</td><td class="r"><input data-i2="${i}.${j}" data-k2="v" inputmode="decimal" value="${mi(x.v)}" aria-label="Valor de ${esc(x.desc)}"></td>`
                 : `<td class="r">${qf(x.q)} ${esc(x.un)}</td><td class="r">${brl(x.v)}</td>`
             }<td><select data-i2="${i}.${j}" data-k2="pr" aria-label="Produto para ${esc(x.desc)}"><option value=""${x.pr ? "" : " selected"}>Escolher…</option><option value="ign"${x.pr === "ign" ? " selected" : ""}>Ignorar item</option><option value="new"${x.pr === "new" ? " selected" : ""}>Criar produto novo</option>${ativos()
-              .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(pn(y))} (${esc(y.un)})</option>`)
+              .map((y) => `<option value="${esc(y.id)}"${y.id === x.pr ? " selected" : ""}>${esc(pn(y))} (${esc(unc(y))})</option>`)
               .join("")}</select></td><td><input data-i2="${i}.${j}" data-k2="f" inputmode="decimal" value="${qi(x.f)}" aria-label="Unidades de estoque por item"></td><td><span class="cx"><input data-i2="${i}.${j}" data-k2="c" inputmode="decimal" value="${x.c ? qi(x.c) : ""}" placeholder="ex.: 350" aria-label="Peso/volume de cada item">${cuSel(`data-i2="${i}.${j}" data-k2="cu" aria-label="Unidade do peso/volume"`, x.cu)}</span></td></tr>`
         )
         .join("") +
@@ -1042,7 +1100,12 @@ async function commitImp() {
         }
         let id = x.pr;
         if (id === "new") {
-          const r = await db.collection(b + "/produtos").add({ nome: x.desc, un: (x.un || "un").toLowerCase(), preco: 0 });
+          const r = await db.collection(b + "/produtos").add({
+            nome: x.desc,
+            un: (x.un || "un").toLowerCase(),
+            preco: 0,
+            ...(x.c > 0 ? { c: x.c / (x.f || 1), cu: x.cu } : {}) // conteúdo de cada unidade de estoque
+          });
           id = r.id;
           x.pr = id;
         }
@@ -1130,7 +1193,7 @@ function expPer(p) {
       ["CMV (R$)", cm(r.cmv)],
       ["CMV sobre o faturamento (%)", r.pc == null ? "" : cm(r.pc)],
       [],
-      ["Produto", "Marca", "Unidade", "Contagem inicial", "Custo unit. inicial (R$)", "Estoque inicial (R$)", "Qtd. comprada", "Compras (R$)", "Contagem final", "Custo unit. final (R$)", "Estoque final (R$)", "Consumo (qtd.)", "CMV (R$)"]
+      ["Produto", "Marca", "Categoria", "Unidade", "Conteúdo de 1 unidade", "Contagem inicial", "Custo unit. inicial (R$)", "Estoque inicial (R$)", "Qtd. comprada", "Compras (R$)", "Contagem final", "Custo unit. final (R$)", "Estoque final (R$)", "Consumo (qtd.)", "Consumo (kg/L)", "CMV (R$)"]
     ];
   prods.forEach((x) => {
     const q0 = (p.inicial || {})[x.id] || 0,
@@ -1141,12 +1204,12 @@ function expPer(p) {
       u1 = custoFim(p, x.id),
       qc = cc.reduce((t, y) => t + (y.qe || 0), 0),
       vc = cc.reduce((t, y) => t + (y.v || 0), 0);
-    rows.push([ct(x.nome) + (x.arq ? " (arquivado)" : ""), ct(x.marca || ""), ct(x.un), cq(q0), cm(u0), cm(q0 * u0), cq(qc), cm(vc), cq(q1), cm(u1), cm(q1 * u1), cq(q0 + qc - q1), cm(q0 * u0 + vc - q1 * u1)]);
+    rows.push([ct(x.nome) + (x.arq ? " (arquivado)" : ""), ct(x.marca || ""), catNome(x), ct(x.un), conv(x) ? medTxt(x) : "", cq(q0), cm(u0), cm(q0 * u0), cq(qc), cm(vc), cq(q1), cm(u1), cm(q1 * u1), cq(q0 + qc - q1), conv(x) ? cq((q0 + qc - q1) * conv(x).q) + " " + conv(x).m : "", cm(q0 * u0 + vc - q1 * u1)]);
   });
   const orf = c.filter((y) => !prods.some((x) => x.id === y.pr));
   if (orf.length) {
     const v = orf.reduce((t, y) => t + (y.v || 0), 0);
-    rows.push(["(produtos removidos)", "", "", "", "", cq(orf.reduce((t, y) => t + (y.qe || 0), 0)), cm(v), "", "", "", cm(v)]);
+    rows.push(["(produtos removidos)", "", "", "", "", "", "", "", cq(orf.reduce((t, y) => t + (y.qe || 0), 0)), cm(v), "", "", "", "", "", cm(v)]);
   }
   rows.push([], ["Compras"], ["Data", "Produto", "Fornecedor", "Nota", "Qtd. estoque", "Valor (R$)"]);
   c.forEach((y) => {
@@ -1196,6 +1259,14 @@ async function delEst() {
     sub();
   }
 }
+// Abre uma categoria na aba Produtos e já deixa ela escolhida no formulário de cadastro
+function abrirCat(k) {
+  cat = k;
+  pv = "";
+  render(true);
+  const s = document.querySelector('form[data-f="prod"] select[name="cat"]');
+  if (s) s.value = cat === "-" ? "" : cat;
+}
 document.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-tab],[data-a]");
   if (!t || !db) return;
@@ -1226,6 +1297,35 @@ document.addEventListener("click", async (e) => {
       render();
       const el = pv && document.getElementById("det");
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (a === "cat") {
+      abrirCat(t.dataset.id);
+      return;
+    }
+    if (a === "newcat" || a === "rencat") {
+      const at = a === "rencat" ? catsX.find(([k]) => k === cat) : null,
+        n = (prompt(at ? "Novo nome da categoria:" : "Nome da nova categoria (vale para todos os estabelecimentos):", at ? at[1] : "") || "").trim().slice(0, 40);
+      if (!n || (at && n === at[1])) return;
+      const ig = cats().find(([k, x]) => nrm(x) === nrm(n) && (!at || k !== at[0]));
+      if (ig || ["todos", "sem categoria"].includes(nrm(n))) {
+        alert(`Já existe a categoria "${ig ? ig[1] : n}".`);
+        return;
+      }
+      if (at) await db.doc("categorias/" + at[0]).update({ nome: n });
+      else {
+        const r = await db.collection("categorias").add({ nome: n });
+        if (!catsX.some(([k]) => k === r.id)) catsX = [...catsX, [r.id, n]];
+        abrirCat(r.id);
+      }
+      return;
+    }
+    if (a === "delcat") {
+      const x = catsX.find(([k]) => k === cat);
+      if (!x || !confirm(`Excluir a categoria "${x[1]}" em todos os estabelecimentos? Os produtos dela não são apagados, só passam para "Sem categoria".`)) return;
+      await db.doc("categorias/" + x[0]).delete();
+      catsX = catsX.filter(([k]) => k !== x[0]);
+      abrirCat("");
       return;
     }
     if (a === "delvinc") {
@@ -1314,7 +1414,14 @@ document.addEventListener("submit", async (e) => {
       eid = r.id;
       sub();
     }
-    if (f === "prod") await db.collection(b + "/produtos").add({ nome: d.nome.trim(), marca: (d.marca || "").trim(), un: d.un.trim(), preco: num(d.preco) });
+    if (f === "prod") {
+      const md = lerMed(d.med);
+      if (!md) {
+        alert(MED_ERRO);
+        return;
+      }
+      await db.collection(b + "/produtos").add({ nome: d.nome.trim(), marca: (d.marca || "").trim(), cat: d.cat || "", un: d.un.trim(), ...md, preco: num(d.preco) });
+    }
     if (f === "vinc") {
       const nm = (d.nome || "").trim(),
         nd = nrm(nm),
@@ -1425,6 +1532,16 @@ document.addEventListener("change", async (e) => {
     p = per();
   try {
     if (c === "marca") await db.doc(b + "/produtos/" + t.dataset.id).update({ marca: t.value.trim() });
+    if (c === "cat") await db.doc(b + "/produtos/" + t.dataset.id).update({ cat: t.value });
+    if (c === "med") {
+      const md = lerMed(t.value);
+      if (!md) {
+        alert(MED_ERRO);
+        t.value = t.defaultValue;
+        return;
+      }
+      await db.doc(b + "/produtos/" + t.dataset.id).update(md);
+    }
     if (c === "preco") await db.doc(b + "/produtos/" + t.dataset.id).update({ preco: num(t.value), precoData: "" });
     if (c === "qty") {
       const k = t.dataset.k,
@@ -1457,6 +1574,10 @@ render();
     render();
     return;
   }
+  db.collection("categorias").onSnapshot((s) => {
+    catsX = s.docs.map((d) => [d.id, d.data().nome || ""]).sort((a, c) => a[1].localeCompare(c[1], "pt-BR"));
+    render(true);
+  });
   db.collection("est").onSnapshot((s) => {
     ests = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, c) => (a.nome || "").localeCompare(c.nome || "", "pt-BR"));
     if (!eid && ests.length) {
